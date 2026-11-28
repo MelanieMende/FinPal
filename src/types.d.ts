@@ -42,6 +42,7 @@ declare global {
       forgetTradeRepublicCredentials?():Promise<boolean>,
       getPortfolioAIStatus?():Promise<{hasApiKey:boolean; hasFilingsKey?:boolean; secureStorageAvailable:boolean; model:string; chatGpt:import('./app/utils/chatGptAuth').ChatGptStatus}>,
       getPortfolioResearchStatus?(assets:import('./app/utils/portfolioAnalysis').ResearchAsset[]):Promise<import('./app/utils/portfolioAnalysis').AssetResearchStatus[]>,
+      refreshStartupResearch?(assets:import('./app/utils/portfolioAnalysis').ResearchAsset[]):Promise<void>,
       savePortfolioAIKey?(key:string):Promise<boolean>,
       forgetPortfolioAIKey?():Promise<boolean>,
       savePortfolioFilingsKey?(key:string):Promise<boolean>,

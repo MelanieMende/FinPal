@@ -22,7 +22,7 @@ export class PortfolioResearchCache {
         let deterministic = false;
         try { deterministic = JSON.parse(key).provider === 'deterministic-online'; } catch { /* Legacy keys remain readable if sourced. */ }
         if (typeof key !== 'string' || !value || typeof value.text !== 'string' || !value.text.trim()
-          || typeof value.fetchedAt !== 'number' || !fresh(value.fetchedAt, Date.now())
+          || typeof value.fetchedAt !== 'number' || !Number.isFinite(value.fetchedAt) || value.fetchedAt > Date.now()
           || !Array.isArray(value.sources) || (!value.sources.length && !deterministic) || !value.sources.every((source: AnalysisSource) => {
             if (!source || typeof source.title !== 'string' || typeof source.url !== 'string') return false;
             try { const url = new URL(source.url); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; }
@@ -35,13 +35,12 @@ export class PortfolioResearchCache {
   get(key: string): Research | undefined {
     const value = this.entries.get(key);
     if (value && fresh(value.fetchedAt, Date.now())) return value;
-    this.entries.delete(key);
     return undefined;
   }
-  findForSecurity(security: ReturnType<typeof buildResearchSecurities>[number], includeDiscovery = false, provider?: string): Research | undefined {
+  findForSecurity(security: ReturnType<typeof buildResearchSecurities>[number], includeDiscovery = false, provider?: string, includeStale = false): Research | undefined {
     let latest: Research | undefined;
     for (const [key, value] of this.entries) {
-      if (!fresh(value.fetchedAt, Date.now())) continue;
+      if (!includeStale && !fresh(value.fetchedAt, Date.now())) continue;
       try {
         const input = JSON.parse(key);
         if (input.researchPolicy === RESEARCH_POLICY && (includeDiscovery || input.provider !== 'deterministic-online')
@@ -53,9 +52,6 @@ export class PortfolioResearchCache {
     return latest;
   }
   set(key: string, value: Research): void {
-    for (const [existingKey, entry] of this.entries) {
-      if (!fresh(entry.fetchedAt, Date.now())) this.entries.delete(existingKey);
-    }
     this.entries.delete(key);
     if (this.entries.size >= 200) this.entries.delete(this.entries.keys().next().value);
     this.entries.set(key, value);

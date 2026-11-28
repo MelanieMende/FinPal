@@ -291,6 +291,7 @@ ipcMain.handle('trade-republic:forget', async event => {
 
 ipcMain.handle('portfolio-ai:status', () => ({ ...portfolioAnalysis.status(), chatGpt: chatGptAuth.status() }));
 ipcMain.handle('portfolio-ai:research-status', (_event, assets: import('./app/utils/portfolioAnalysis').ResearchAsset[]) => portfolioAnalysis.getResearchStatus(assets));
+ipcMain.handle('portfolio-ai:startup-research', (_event, assets: import('./app/utils/portfolioAnalysis').ResearchAsset[]) => portfolioAnalysis.refreshStartupResearch(assets));
 ipcMain.handle('portfolio-ai:save-key', (_event, key: string) => { portfolioAnalysis.saveKey(key); return true; });
 ipcMain.handle('portfolio-ai:forget-key', () => { portfolioAnalysis.forgetKey(); return true; });
 ipcMain.handle('portfolio-ai:save-filings-key', (_event, key: string) => { portfolioAnalysis.saveFilingsKey(key); return true; });

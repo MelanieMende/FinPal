@@ -15,6 +15,8 @@ import { createCandidateMarketQuoteProvider } from './candidateMarketQuote';
 import { etfReturnForecastFixture } from '../../testing/fixtures/etfHistory';
 import { riskChecksFor } from './assetRiskPolicy';
 import { PrimaryRiskResearch, type RiskDocumentSet } from './primaryRiskResearch';
+import { PortfolioResearchCache, RESEARCH_POLICY } from './portfolioResearchCache';
+import { buildResearchSecurities } from './portfolioResearch';
 
 jest.mock('electron', () => ({ safeStorage: {
   isEncryptionAvailable: jest.fn(() => true),
@@ -239,6 +241,43 @@ it('refreshes research for a newly held asset absent from the saved analysis', a
   expect(service.getResearchStatus([addedAsset])[0].fetchedAt).not.toBeNull();
   expect(service.getResearchStatus([addedAsset])[0]).toMatchObject({ text: 'Recherche', sources: [{ title: 'Neue Quelle', url: 'https://example.com/new-holding' }] });
   expect(service.getLastResult()?.report.sources).toContainEqual({ title: 'Neue Quelle', url: 'https://example.com/new-holding' });
+});
+
+it('refreshes missing or stale startup research, reuses current data and retains old results on failure', async () => {
+  const assets = [1, 2, 3, 4].map(id => ({ id, name: `Asset ${id}`, isin: `ISIN${id}`, symbol: `SYM${id}`, type: 'Stock' as const }));
+  const cache = new PortfolioResearchCache(path.join(dir, 'portfolio-ai-research-cache.json'));
+  const cacheKey = (asset: typeof assets[number]) => JSON.stringify({ researchPolicy: RESEARCH_POLICY, provider: 'deterministic-online', scope: 'asset', securities: buildResearchSecurities([asset]) });
+  cache.set(cacheKey(assets[0]), { text: 'Aktuelle Suche', sources: [], fetchedAt: Date.now() });
+  cache.set(cacheKey(assets[1]), { text: 'Alte Suche', sources: [{ title: 'Alte Quelle', url: 'https://example.com/old' }], fetchedAt: Date.now() - 25 * 3600000 });
+  const provider = jest.fn(async asset => ({ assetId: asset.id, query: asset.name, fetchedAt: Date.now(),
+    searchStatus: asset.id === 2 ? 'failed' as const : 'completed' as const, newsCount: 0, text: `Suche ${asset.id}`,
+    sources: [] as { title: string; url: string }[], cacheStatus: asset.id === 4 ? 'reused' as const : 'fresh' as const }));
+  const service = new PortfolioAnalysisService(dir, jest.fn(), undefined, undefined, undefined, provider);
+  expect(service.getLastResult()).toBeNull();
+  await service.refreshStartupResearch(assets);
+  expect(provider.mock.calls.map(call => call[0].id)).toEqual([2, 3, 4]);
+  const statuses = service.getResearchStatus(assets);
+  expect(statuses[0].startupRefresh).toMatchObject({ state: 'reused', completed: 4, total: 4, reused: 2, updated: 1, failed: 1 });
+  expect(statuses[1]).toMatchObject({ text: 'Alte Suche', sources: [{ title: 'Alte Quelle', url: 'https://example.com/old' }], startupRefresh: { state: 'failed' } });
+  expect(statuses[2]).toMatchObject({ text: 'Suche 3', startupRefresh: { state: 'updated' } });
+  expect(statuses[3].startupRefresh?.state).toBe('reused');
+  expect(new PortfolioAnalysisService(dir, jest.fn()).getResearchStatus([assets[1]])[0].text).toBe('Alte Suche');
+  expect(service.getLastResult()).toBeNull();
+});
+
+it('reports startup research progress and coalesces concurrent startup requests', async () => {
+  const asset = { id: 9, name: 'Example', isin: '', symbol: 'EXM', type: 'Stock' as const };
+  let resolve!: (value: any) => void;
+  const provider = jest.fn(() => new Promise<any>(done => { resolve = done; }));
+  const service = new PortfolioAnalysisService(dir, jest.fn(), undefined, undefined, undefined, provider);
+  const first = service.refreshStartupResearch([asset]);
+  const second = service.refreshStartupResearch([asset]);
+  expect(first).toBe(second);
+  expect(service.getResearchStatus([asset])[0].startupRefresh).toMatchObject({ state: 'searching', completed: 0, total: 1 });
+  resolve({ assetId: asset.id, query: asset.name, fetchedAt: Date.now(), searchStatus: 'completed', newsCount: 0, text: 'Fertig', sources: [] });
+  await first;
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(service.getResearchStatus([asset])[0].startupRefresh).toMatchObject({ state: 'updated', completed: 1, total: 1 });
 });
 
 it('refreshes with current search identifiers and exposes the matching cached result', async () => {
@@ -1564,7 +1603,7 @@ it('reports the actual per-asset cache and researches only a newly added asset',
     expect(calls.filter(body => body.tools).map(body => JSON.parse(body.input[0].content).securities.map((security: { id: number }) => security.id))).toEqual([[1], [2]]);
     expect(new PortfolioAnalysisService(dir, mockedFetch).getResearchStatus(both.positions).every(status => !!status.fetchedAt)).toBe(true);
     clock.mockReturnValue(Date.parse('2026-10-15T10:00:00Z'));
-    expect(service.getResearchStatus(both.positions).every(status => status.fetchedAt === null)).toBe(true);
+    expect(service.getResearchStatus(both.positions).every(status => !!status.fetchedAt && !!status.expiresAt && Date.parse(status.expiresAt) <= Date.now())).toBe(true);
   } finally { clock.mockRestore(); }
 });
 

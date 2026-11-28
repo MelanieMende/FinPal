@@ -23,6 +23,22 @@ var API = {
 
 describe('RootRoute component', () => {
 
+  it('starts research for all loaded assets in the background without waiting for it', async () => {
+    const refreshStartupResearch = jest.fn(() => new Promise<void>(() => {}));
+    const sendToDB = jest.fn((sql: string) => sql === 'SELECT * FROM assets_v'
+      ? [{ ID: 1, name: 'Holding', isin: 'IE001', symbol: 'AAA', type: 'ETF', current_shares: 2 },
+        { ID: 2, name: 'Watchlist', isin: 'US002', symbol: 'BBB', type: 'Stock', current_shares: 0 }] : []);
+    window.API = { ...API, sendToDB, refreshStartupResearch,
+      getConfig: jest.fn(() => ({ selectedTab: 'dashboardTab', theme: 'bp5-dark', database: 'test.sqlite3' })) };
+    const store = setupStore();
+    await act(async () => { render(<RootRoute />, { store }); });
+    await waitFor(() => expect(refreshStartupResearch).toHaveBeenCalledWith([
+      { id: 1, name: 'Holding', isin: 'IE001', symbol: 'AAA', type: 'ETF' },
+      { id: 2, name: 'Watchlist', isin: 'US002', symbol: 'BBB', type: 'Stock' },
+    ]));
+    await waitFor(() => expect(sendToDB).toHaveBeenCalledWith(expect.stringContaining('SELECT * FROM cash')));
+  });
+
   it.each([false, true])('migrates transaction depots only when the column is missing (exists: %s)', async exists => {
     const sendToDB = jest.fn((sql: string) => sql === 'PRAGMA table_info(transactions)'
       ? [{ name: 'ID' }, ...(exists ? [{ name: 'depot' }] : [])] : []);

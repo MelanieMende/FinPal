@@ -12,7 +12,7 @@ import { assessQuoteFreshness, isMarketClosedInfo, quoteFreshnessInfos, quoteFre
 import { buildTradeEconomics, tradeCheckResearchInstructions } from './tradeEconomics';
 import { isEltif, assessNavFreshness } from './eltifValuation';
 import { checkPortfolioFunding } from './portfolioFunding';
-import { isDescriptiveRiskInfo, riskMessageInstructions, separateAnalysisMessages } from './analysisMessages';
+import { isDescriptiveRiskInfo, riskMessageInstructions, separateAnalysisMessages, RISK_REVIEW_RECOMMENDATION_DEFERRED, RISK_REVIEW_DEFERRED_RATIONALE } from './analysisMessages';
 import { allocationCandidateKey, allocationMismatch, validPortfolioAllocation } from './portfolioAllocation';
 import { tradeDecisionSchema, validTradeDecision, buildTradeDecisionContext, tradeDecisionResearchInstructions, tradeDecisionAnalysisInstructions } from './tradeDecision';
 import { investorFactsAnalysisInstructions, historyCoverageAnalysisInstructions, validInvestorContext, type InvestorContext } from './investorFacts';
@@ -348,6 +348,10 @@ export class PortfolioAnalysisService {
   private readonly researchCache: PortfolioResearchCache;
   private readonly primaryRiskResearch: PrimaryRiskResearch;
   private readonly primaryRiskCache: PrimaryRiskAssessmentCache;
+  private startupResearchInFlight?: Promise<void>;
+  private readonly startupResearchStates = new Map<number, { state: 'queued' | 'searching' | 'reused' | 'updated' | 'failed'; error?: string }>();
+  private startupResearchCompleted = 0;
+  private startupResearchTotal = 0;
 
   private cacheDeterministicResearch(security: ReturnType<typeof buildResearchSecurities>[number], result: DeterministicResearchResult): void {
     if (result.searchStatus !== 'completed') return;
@@ -361,12 +365,57 @@ export class PortfolioAnalysisService {
       throw new Error('Die Recherchekennungen sind ungültig.');
     }
     return buildResearchSecurities(assets).map(security => {
+      const startup = this.startupResearchStates.get(security.id);
       const cached = this.researchCache.findForSecurity(security, true, 'deterministic-online')
-        ?? this.researchCache.findForSecurity(security);
+        ?? (startup ? this.researchCache.findForSecurity(security, true, 'deterministic-online', true) : undefined)
+        ?? this.researchCache.findForSecurity(security)
+        ?? this.researchCache.findForSecurity(security, true, 'deterministic-online', true)
+        ?? this.researchCache.findForSecurity(security, false, undefined, true);
+      const counts = [...this.startupResearchStates.values()];
       return { assetId: security.id, fetchedAt: cached ? new Date(cached.fetchedAt).toISOString() : null,
         expiresAt: cached ? new Date(cached.fetchedAt + RESEARCH_CACHE_TTL_MS).toISOString() : null,
+        ...(startup ? { startupRefresh: { ...startup, completed: this.startupResearchCompleted, total: this.startupResearchTotal,
+          reused: counts.filter(item => item.state === 'reused').length, updated: counts.filter(item => item.state === 'updated').length,
+          failed: counts.filter(item => item.state === 'failed').length } } : {}),
         ...(cached ? { text: cached.text, sources: cached.sources } : {}) };
     });
+  }
+  /** Refresh discovery once at application startup without changing any saved analysis. */
+  refreshStartupResearch(assets: ResearchAsset[]): Promise<void> {
+    if (this.startupResearchInFlight) return this.startupResearchInFlight;
+    if (!Array.isArray(assets) || assets.length > 1000 || assets.some(asset => !asset || !Number.isInteger(asset.id)
+      || ![asset.name, asset.isin, asset.symbol, asset.type].every(value => typeof value === 'string' && value.length <= 300)))
+      return Promise.reject(new Error('Die Recherchekennungen sind ungültig.'));
+    const unique = [...new Map(assets.map(asset => [asset.id, asset])).values()];
+    this.startupResearchStates.clear();
+    this.startupResearchCompleted = 0;
+    this.startupResearchTotal = unique.length;
+    for (const asset of unique) this.startupResearchStates.set(asset.id, { state: 'queued' });
+    const task = (async () => {
+      for (const asset of unique) {
+        const security = buildResearchSecurities([asset])[0];
+        try {
+          if (this.researchCache.findForSecurity(security, true, 'deterministic-online')) {
+            this.startupResearchStates.set(asset.id, { state: 'reused' });
+          } else {
+            this.startupResearchStates.set(asset.id, { state: 'searching' });
+            if (!this.deterministicResearchProvider) throw new Error('Der Online-Recherche-Anbieter ist nicht verfügbar.');
+            const found = await this.deterministicResearchProvider(asset);
+            if (found.assetId !== asset.id) throw new Error('Die Suchergebnisse konnten dem Asset nicht zugeordnet werden.');
+            if (found.searchStatus !== 'completed') throw new Error(found.failureReason === 'timeout'
+              ? 'Der Suchanbieter hat das Zeitlimit überschritten.' : found.failureStage === 'fallback'
+                ? 'Die ergänzende Namenssuche ist fehlgeschlagen.' : 'Der Suchanbieter konnte die Anfrage nicht abschließen.');
+            this.cacheDeterministicResearch(security, found);
+            this.startupResearchStates.set(asset.id, { state: found.cacheStatus === 'reused' ? 'reused' : 'updated' });
+          }
+        } catch (error) {
+          this.startupResearchStates.set(asset.id, { state: 'failed', error: error instanceof Error ? error.message : 'Online-Recherche fehlgeschlagen.' });
+        }
+        this.startupResearchCompleted++;
+      }
+    })();
+    this.startupResearchInFlight = task.finally(() => { this.startupResearchInFlight = undefined; });
+    return this.startupResearchInFlight;
   }
   async getPrimaryDocumentStatus(assets: ResearchAsset[]): Promise<PrimaryDocumentStatus[]> {
     if (!Array.isArray(assets) || assets.length > 100 || assets.some(asset => !asset || !Number.isInteger(asset.id)
@@ -711,6 +760,7 @@ export class PortfolioAnalysisService {
       };
       this.saveLastResult(report, savedRequest, previous.snapshot);
       this.cacheDeterministicResearch(security, found);
+      if (this.startupResearchStates.has(asset.id)) this.startupResearchStates.set(asset.id, { state: 'updated' });
       progress(true);
       return report;
     } finally {
@@ -845,8 +895,8 @@ export class PortfolioAnalysisService {
           executionBlocker: 'independent' as const, orderRecommendation: null,
           rationale: `Konkreter Datenblocker: ${updatedRisk.decisionBlocker.reason}` };
         return !changed ? rec : { ...rec, action: 'Prüfen' as const, plannedAmountEUR: null,
-          rationale: 'Die Unternehmens- und Produktrisiken wurden nach dieser Empfehlung aktualisiert. Bitte das Asset für eine neue Entscheidung erneut analysieren.',
-          warnings: [...new Set([...(rec.warnings ?? []), 'Die bisherige Anlageempfehlung wurde wegen einer neu geladenen Risikoprüfung zurückgestellt.'])] };
+          rationale: RISK_REVIEW_DEFERRED_RATIONALE,
+          warnings: [...new Set([...(rec.warnings ?? []), RISK_REVIEW_RECOMMENDATION_DEFERRED])] };
       });
       const fundamentalRisks = [...(previous.report.fundamentalRisks ?? []).filter(item => item.key !== updatedRisk.key), updatedRisk];
       const sources = [...new Map([...previous.report.sources, ...record.sources].map(source => [source.url, source])).values()];

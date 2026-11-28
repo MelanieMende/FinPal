@@ -36,6 +36,20 @@
   <rect x="900" y="112" width="240" height="24" rx="12" class="ai-badge"/>
   <text x="1020" y="129" text-anchor="middle" class="ai-badge-text">KI-UNTERSTÜTZTER SCHRITT</text>
 
+  <rect x="50" y="180" width="300" height="80" rx="14" class="process"/>
+  <text x="200" y="210" text-anchor="middle" class="node-title">App-Start</text>
+  <text x="200" y="236" text-anchor="middle" class="small">Alle gespeicherten Assets laden</text>
+  <path d="M200 260 V385" class="edge"/>
+  <rect x="50" y="387" width="300" height="112" rx="14" class="research"/>
+  <text x="200" y="417" text-anchor="middle" class="node-title">Online-Recherche beim Start</text>
+  <text x="200" y="441" text-anchor="middle" class="small">Je Asset: gültigen Cache nutzen</text>
+  <text x="200" y="463" text-anchor="middle" class="small">oder deterministisch neu suchen</text>
+  <text x="200" y="485" text-anchor="middle" class="small">Bei Fehler alte Suchdaten erhalten</text>
+  <path d="M200 499 V525" class="edge"/>
+  <rect x="50" y="527" width="300" height="76" rx="14" class="positive"/>
+  <text x="200" y="556" text-anchor="middle" class="node-title">Recherche-Cache</text>
+  <text x="200" y="581" text-anchor="middle" class="small">Für spätere Analyse verfügbar</text>
+
   <text x="60" y="138" class="section">1 · DATENGRUNDLAGE</text>
   <rect x="390" y="112" width="420" height="78" rx="14" class="process"/>
   <text x="600" y="143" text-anchor="middle" class="node-title">Analyse starten</text>

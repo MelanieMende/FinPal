@@ -27,6 +27,8 @@ import appState_sql from '../../sql/appState_sql';
 import cash_sql, { migrateCashCreditSql, migrateCashInterestSql, migrateCashTaxRefundSql } from '../../sql/cash_sql';
 import { bondDetailsSql } from '../utils/bondHoldings';
 import { useEffect } from 'react';
+import { useStore } from 'react-redux';
+import type { RootState } from '../store';
 import CashRoute from './routes/CashRoute/CashRoute';
 import RealEstateRoute from './routes/RealEstateRoute/RealEstateRoute';
 import MarketPriceRefresh from '../components/MarketPriceRefresh/MarketPriceRefresh';
@@ -34,6 +36,7 @@ import MarketPriceRefresh from '../components/MarketPriceRefresh/MarketPriceRefr
 export default function RootRoute() {
 
 	const dispatch = useAppDispatch();
+	const store = useStore<RootState>();
 
 	const fetchConfig = async () => {
 		const result = await window.API.getConfig();
@@ -58,6 +61,11 @@ export default function RootRoute() {
 					await setupCash();
 					
 					await dispatch(assetsReducer.loadAssets());
+					const researchAssets = store.getState().assets.map(asset => ({ id: asset.ID, name: asset.name || '',
+						isin: asset.isin || '', symbol: asset.symbol || '', type: asset.type || 'Stock' }));
+					if (window.API.refreshStartupResearch && researchAssets.length) {
+						void window.API.refreshStartupResearch(researchAssets).catch(error => console.error('Online-Recherche beim Start fehlgeschlagen:', error));
+					}
 					await dispatch(transactionsReducer.loadTransactions());
 					await dispatch(cashReducer.loadCash());
 				};

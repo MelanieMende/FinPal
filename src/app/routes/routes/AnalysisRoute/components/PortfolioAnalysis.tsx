@@ -6,7 +6,7 @@ import type { ChatGptModel, ChatGptStatus } from '../../../../utils/chatGptAuth'
 import { analyzePortfolio, refreshPortfolioForecast, refreshPortfolioPrimaryRisk, refreshPortfolioResearch, setAnalysisOpen, clearAnalysisResult } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import { formatSyncTime } from '../../../../utils/syncTimestamps';
 import { assessQuoteFreshness, isMarketClosedInfo } from '../../../../utils/quoteFreshness';
-import { isDescriptiveRiskInfo } from '../../../../utils/analysisMessages';
+import { isDescriptiveRiskInfo, RISK_REVIEW_RECOMMENDATION_DEFERRED, RISK_REVIEW_DEFERRED_RATIONALE } from '../../../../utils/analysisMessages';
 import { isEltif, assessNavFreshness, type NavEvidence } from '../../../../utils/eltifValuation';
 import { selectCashTotals } from '../../../../store/cash/cash.selectors';
 import { selectRecommendationExecutions } from '../../../../utils/recommendationExecution';
@@ -99,7 +99,10 @@ function researchIsReusable(status: AssetResearchStatus | undefined, now: number
 export function AssetResearchIndicator({ status, now }: { status?: AssetResearchStatus; now: number }) {
   const reusable = researchIsReusable(status, now);
   return <p data-testid="asset-research-status" className={`m-0 min-w-0 break-words text-xs ${reusable ? 'text-sky-200' : 'text-gray-400'}`}>
-    Online-Recherche (Suchdaten, getrennt von Primärberichten): {reusable
+    Online-Recherche (Suchdaten, getrennt von Primärberichten): {status?.startupRefresh?.state === 'searching' ? 'Online-Recherche wird ausgeführt.'
+      : status?.startupRefresh?.state === 'queued' ? 'Die Recherche beim App-Start wartet auf ihren Start.'
+      : status?.startupRefresh?.state === 'failed' ? `Aktualisierung beim App-Start fehlgeschlagen. ${status.startupRefresh.error ?? ''} Bisherige Suchdaten bleiben erhalten.`
+      : reusable
       ? `Erfolgreich geladen am ${formatSyncTime(status!.fetchedAt)} · Wird bis ${formatSyncTime(status!.expiresAt)} wiederverwendet (24 Stunden).`
       : status ? 'Keine erfolgreichen Suchdaten der letzten 24 Stunden verfügbar. Wird ohne KI bei der Analyse geladen.'
         : 'Status der gespeicherten Online-Recherche nicht verfügbar.'}
@@ -562,6 +565,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const [researchStatus, setResearchStatus] = useState<AssetResearchStatus[]>([]);
+  const startupResearchProgress = researchStatus.find(item => item.startupRefresh)?.startupRefresh;
   const [researchErrors, setResearchErrors] = useState<Record<number, string>>({});
   const [checkingPrimaryAsset, setCheckingPrimaryAsset] = useState<number | null>(null);
   const [primaryDocumentStatus, setPrimaryDocumentStatus] = useState<import('../../../../utils/portfolioAnalysis').PrimaryDocumentStatus[]>([]);
@@ -589,7 +593,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       } catch { if (!cancelled) setResearchStatus([]); }
     };
     void refresh();
-    const timer = window.setInterval((): void => { void refresh(); }, 30000);
+    const timer = window.setInterval((): void => { void refresh(); }, 5000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [open, researchAssets, result, analyzing]);
   const snapshot = JSON.stringify({ positions, profile, priceUpdatedAt, investorContext });
@@ -916,6 +920,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         </details>
         {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
         {notice && <p role="status" className="text-sm text-amber-300">{notice}</p>}
+        {startupResearchProgress && <p role="status" className="text-xs text-sky-200">Online-Recherche beim App-Start: {startupResearchProgress.completed} von {startupResearchProgress.total} Assets abgeschlossen · {startupResearchProgress.updated} neu recherchiert · {startupResearchProgress.reused} aus Cache · {startupResearchProgress.failed} fehlgeschlagen.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button intent={Intent.PRIMARY} loading={analyzing} disabled={busy || !positions.length} onClick={() => analyze()}>{result?.mode === 'local' ? 'Mit KI und Quellen prüfen' : 'Analyse starten'}</Button>
           <Button icon="refresh" disabled={busy || !positions.length || !result} onClick={() => refreshForecast()}>Alle Forecasts neu laden</Button>
@@ -975,7 +980,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               const research = researchStatus.find(item => item.assetId === rec.assetId);
               const reusable = researchIsReusable(research, now);
               const assetProgress = assetReloadStatus(progress, analysisState.targetAssetId, rec.assetId, reusable);
-              const refreshingResearch = !!assetProgress?.refreshingResearch;
+              const refreshingResearch = !!assetProgress?.refreshingResearch || research?.startupRefresh?.state === 'searching';
+              const queuedResearch = research?.startupRefresh?.state === 'queued';
               const showGeneralProgress = assetProgress && !assetProgress.refreshingPrice && !assetProgress.refreshingForecast
                 && !assetProgress.refreshingResearch && !assetProgress.refreshingRisk;
               const recommendationSources = rec.sourceIndexes.flatMap(index => {
@@ -1040,23 +1046,29 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               <section aria-label={`Online-Recherche für ${assetName}`} className="my-3 min-w-0 rounded border border-white/10 bg-slate-950/25 p-3">
                 <div className="flex min-w-0 flex-wrap items-start gap-2">
                   <details data-testid={`asset-research-details-${rec.assetId}`} className="group min-w-0 flex-1">
-                    <summary className={`flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${refreshingResearch ? 'text-sky-200' : reusable ? 'text-emerald-300' : 'text-amber-300'}`}>
-                      {refreshingResearch ? <Spinner size={14} /> : <Icon icon={reusable ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />}
-                      <span className="min-w-0 break-words">Online-Recherche: {refreshingResearch ? 'wird neu geladen' : reusable ? 'gültig' : 'muss neu geladen werden'}</span>
+                    <summary className={`flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${refreshingResearch ? 'text-sky-200' : research?.startupRefresh?.state === 'failed' || queuedResearch ? 'text-amber-300' : reusable ? 'text-emerald-300' : 'text-amber-300'}`}>
+                      {refreshingResearch ? <Spinner size={14} /> : <Icon icon={reusable && !queuedResearch && research?.startupRefresh?.state !== 'failed' ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />}
+                      <span className="min-w-0 break-words">Online-Recherche: {refreshingResearch ? 'wird neu geladen' : queuedResearch ? 'wartet auf Aktualisierung'
+                        : research?.startupRefresh?.state === 'failed' ? 'Aktualisierung fehlgeschlagen'
+                          : reusable && research?.startupRefresh?.state === 'reused' ? 'gültig · aus Cache'
+                            : reusable && research?.startupRefresh?.state === 'updated' ? 'gültig · neu recherchiert'
+                              : reusable ? 'gültig' : 'muss neu geladen werden'}</span>
                       <Icon icon="chevron-right" size={12} aria-hidden="true" className="ml-auto shrink-0 text-gray-500 transition-transform group-open:rotate-90" />
                     </summary>
                     <div className="mt-2 min-w-0 space-y-2 border-t border-white/10 pt-2">
+                      {research?.startupRefresh?.state === 'failed' && <p role="alert" className="m-0 text-xs text-amber-200">Online-Recherche beim App-Start fehlgeschlagen. {research.startupRefresh.error} Vorherige Suchdaten bleiben erhalten.</p>}
                       {researchNotice && <p className="m-0 text-xs text-gray-400">Hinweis: {researchNotice}</p>}
                       {refreshingResearch
-                        ? <div role="status" data-testid={`asset-research-loading-${rec.assetId}`} className="mb-0 flex items-center gap-2 text-xs text-sky-200"><Spinner size={14} /> {assetProgress?.message}</div>
+                        ? <div role="status" data-testid={`asset-research-loading-${rec.assetId}`} className="mb-0 flex items-center gap-2 text-xs text-sky-200"><Spinner size={14} /> {assetProgress?.refreshingResearch ? assetProgress.message : 'Online-Recherche wird ausgeführt'}</div>
                         : result.mode === 'local'
                           ? <p className="my-1 text-xs text-gray-400" data-testid={`local-market-data-status-${rec.assetId}`}>{localForecastKeys.has(String(rec.assetId)) ? 'Lokaler Forecast und deterministisch gefundene Onlinequellen vorhanden.' : 'Kein vollständiger lokaler Forecast verfügbar; Onlinequellen werden ohne inhaltliche Bewertung angezeigt.'}</p>
                           : <AssetResearchIndicator status={research} now={now} />}
-                      {!refreshingResearch && reusable && research?.text && <p className="m-0 whitespace-pre-wrap break-words text-xs text-gray-300">{research.text}</p>}
-                      {!refreshingResearch && reusable && !!research?.sources?.length && <div className="flex min-w-0 flex-col items-start gap-2" aria-label={`Online-Suchquellen für ${assetName}`}>
+                      {research?.text && !reusable && <p className="m-0 text-xs text-amber-200">Vorherige Suchdaten; nicht mehr aktuell.</p>}
+                      {research?.text && <p className="m-0 whitespace-pre-wrap break-words text-xs text-gray-300">{research.text}</p>}
+                      {!!research?.sources?.length && <div className="flex min-w-0 flex-col items-start gap-2" aria-label={`Online-Suchquellen für ${assetName}`}>
                         {research.sources.map(source => <a key={source.url} href={source.url} onClick={e => openSource(e, source.url)} target="_blank" rel="noopener noreferrer" className="max-w-full break-all text-xs text-indigo-300 underline">{displayResearchSourceTitle(source)}</a>)}
                       </div>}
-                      {!refreshingResearch && reusable && !!research?.sources?.length && <p className="m-0 text-xs text-gray-400">Links können automatisch erzeugt sein; ihre Erreichbarkeit und inhaltliche Eignung wurden nicht geprüft.</p>}
+                      {!!research?.sources?.length && <p className="m-0 text-xs text-gray-400">Links können automatisch erzeugt sein; ihre Erreichbarkeit und inhaltliche Eignung wurden nicht geprüft.</p>}
                       {!refreshingResearch && reusable && !research?.sources?.length && <p className="m-0 text-xs text-gray-400">Bei dieser Suche wurden keine verwendbaren Quellen gefunden.</p>}
                     </div>
                   </details>
@@ -1101,7 +1113,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               </div>}
               {rec.updatedAt && <p className="text-xs text-gray-400">Einzelanalyse vom {formatSyncTime(rec.updatedAt)} · {rec.model}. Portfolio-Zusammenfassung und übrige Empfehlungen stammen aus der Gesamtanalyse.</p>}
               <EltifValuation position={positions.find(position => position.id === rec.assetId)} evidence={rec.navEvidence} />
-              <AnalysisMessages infos={rec.infos} warnings={rec.warnings} />
+              <AnalysisMessages infos={rec.infos} warnings={rec.rationale === RISK_REVIEW_DEFERRED_RATIONALE
+                ? rec.warnings?.filter(message => message !== RISK_REVIEW_RECOMMENDATION_DEFERRED) : rec.warnings} />
               {savedRecommendation && !researchNotice && <p className="text-xs text-amber-200 whitespace-pre-wrap">Risiken: {rec.risk}</p>}
               {rec.tradeCheck && <div className="rounded border border-white/10 bg-slate-950/30 p-3 text-xs text-gray-300 space-y-2" aria-label="Kosten- und Steuerprüfung">
                 <p className="m-0"><span className="font-bold text-white">Kosten:</span> {rec.tradeCheck.costs}</p>

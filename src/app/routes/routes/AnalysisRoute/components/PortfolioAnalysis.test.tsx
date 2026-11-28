@@ -14,6 +14,7 @@ import { tradeDecisionFixture } from '../../../../../testing/fixtures/tradeDecis
 import { buildInvestorContext, readInvestorFacts, saveInvestorFacts } from '../../../../utils/investorFacts';
 import { buildForecastAllocation } from '../../../../utils/portfolioForecastOptimization';
 import { returnForecastFixture } from '../../../../../testing/fixtures/returnForecast';
+import { RISK_REVIEW_RECOMMENDATION_DEFERRED, RISK_REVIEW_DEFERRED_RATIONALE } from '../../../../utils/analysisMessages';
 
 const assets = [
   { ID: 1, name: 'Stock Asset', type: 'Stock', current_shares: 2, price: 50 },
@@ -102,6 +103,47 @@ it('distinguishes old cached research links without calling them primary sources
   expect(within(section).getByRole('link', { name: 'Bekannter Recherchelink: example.com' })).toHaveAttribute('href', 'https://example.com/');
   expect(within(section).getByRole('link', { name: 'Bekannter Recherchelink: example.com/reports/annual.pdf' })).toHaveAttribute('href', 'https://example.com/reports/annual.pdf');
   expect(within(section).queryByText(/Bekannte Primärquelle/)).not.toBeInTheDocument();
+});
+
+it('shows startup research progress and preserves stale results when an update fails', async () => {
+  const report = await window.API.analyzePortfolio!({} as never);
+  report.mode = 'ai';
+  window.API.getPortfolioResearchStatus = jest.fn().mockResolvedValue([{ assetId: 1,
+    fetchedAt: new Date(Date.now() - 26 * 3600000).toISOString(), expiresAt: new Date(Date.now() - 2 * 3600000).toISOString(),
+    text: 'Frühere Suche', sources: [{ title: 'Alte Quelle', url: 'https://example.com/old' }],
+    startupRefresh: { state: 'failed', completed: 2, total: 3, reused: 1, updated: 0, failed: 1, error: 'Anbieter nicht erreichbar.' } }]);
+  const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = { provider: 'api', positions: buildAnalysisPositions(assets), priceUpdatedAt: null,
+    profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 } };
+  const store = setupStore({ assets });
+  store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: '' }, 'initial', { request, snapshot: '' }));
+  render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store });
+  await waitFor(() => expect(screen.getByText(/2 von 3 Assets abgeschlossen/)).toHaveTextContent('1 aus Cache'));
+  const section = screen.getByRole('region', { name: 'Online-Recherche für Stock Asset' });
+  fireEvent.click(within(section).getByText('Online-Recherche: Aktualisierung fehlgeschlagen'));
+  expect(within(section).getByRole('alert')).toHaveTextContent('Anbieter nicht erreichbar.');
+  expect(within(section).getByText('Vorherige Suchdaten; nicht mehr aktuell.')).toBeVisible();
+  expect(within(section).getByText('Frühere Suche')).toBeVisible();
+  expect(within(section).getByRole('link', { name: 'Alte Quelle' })).toBeVisible();
+});
+
+it('shows the deferred recommendation in the analysis result without a duplicate warning', async () => {
+  const report = await window.API.analyzePortfolio!({} as never);
+  report.mode = 'ai';
+  report.recommendations[0].warnings = [RISK_REVIEW_RECOMMENDATION_DEFERRED, 'Weitere konkrete Warnung'];
+  report.recommendations[0].rationale = RISK_REVIEW_DEFERRED_RATIONALE;
+  const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = { provider: 'api', positions: buildAnalysisPositions(assets), priceUpdatedAt: null,
+    profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 } };
+  const store = setupStore({ assets });
+  store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: '' }, 'initial', { request, snapshot: '' }));
+  render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store });
+  const analysis = screen.getByRole('region', { name: 'KI-Analyseergebnis für Stock Asset' });
+  const card = analysis.closest('article')!;
+  expect(within(analysis).getByText(RISK_REVIEW_DEFERRED_RATIONALE)).toBeVisible();
+  expect(within(card).queryByText(/Die bisherige Anlageempfehlung wurde/)).not.toBeInTheDocument();
+  expect(within(card).getByText('Weitere konkrete Warnung')).toBeInTheDocument();
+  const other = screen.getByRole('region', { name: 'KI-Analyseergebnis für Crypto Asset' }).closest('article')!;
+  expect(within(other).queryByText(/Die bisherige Anlageempfehlung wurde/)).not.toBeInTheDocument();
+  expect(within(other).getByText('Mehr Daten nötig')).toBeInTheDocument();
 });
 
 it('shows the running analysis log and restores the last log after a restart', async () => {

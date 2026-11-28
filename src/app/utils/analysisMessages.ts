@@ -1,3 +1,6 @@
+export const RISK_REVIEW_RECOMMENDATION_DEFERRED = 'Die bisherige Anlageempfehlung wurde wegen einer neu geladenen Risikoprüfung zurückgestellt.';
+export const RISK_REVIEW_DEFERRED_RATIONALE = 'Die Unternehmens- und Produktrisiken wurden nach dieser Empfehlung aktualisiert. Bitte das Asset für eine neue Entscheidung erneut analysieren.';
+
 // Only migrate known descriptive notes; additional actionable statements
 // deliberately prevent a match so real warnings remain visible.
 export function isDescriptiveRiskInfo(message: string): boolean {

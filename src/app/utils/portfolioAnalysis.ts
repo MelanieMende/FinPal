@@ -221,6 +221,7 @@ export interface AssetResearchStatus {
   expiresAt: string | null;
   text?: string;
   sources?: AnalysisSource[];
+  startupRefresh?: { state: 'queued' | 'searching' | 'reused' | 'updated' | 'failed'; completed: number; total: number; reused: number; updated: number; failed: number; error?: string };
 }
 
 export interface SavedPortfolioAnalysis {

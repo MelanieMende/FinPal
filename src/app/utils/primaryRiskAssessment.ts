@@ -600,6 +600,25 @@ function qualifyLufthansaContinuity(position: AnalysisPosition, check: RiskCheck
   return { ...check, finding: 'no-risk', documentIndex, quote,
     reason: 'Stand 30.09.2026: Der Vorstand beurteilt die Liquidität unter Einbezug der Unternehmens- und Liquiditätsplanung, möglicher Finanzierungsmaßnahmen und bestehender Unsicherheiten für die nächsten 18 Monate als gesichert. Der Konzernabschluss wurde auf Going-Concern-Basis erstellt; dies ist keine Garantie über diesen Zeitraum hinaus.' };
 }
+function qualifyGermanFundKid(position: AnalysisPosition, check: RiskCheck, documents: RiskDocument[]): RiskCheck {
+  if (!['ETF', 'Fund'].includes(position.type) || check.finding !== 'unknown' || !position.isin.trim()) return check;
+  const index = documents.findIndex(doc => doc.period && /(?:basisinformationsblatt|priips|kiid)/i.test(doc.source.url)
+    && doc.excerpt.toUpperCase().includes(position.isin.trim().toUpperCase()));
+  const doc = documents[index];
+  if (!doc) return check;
+  if (check.flag === 'structure') {
+    const quote = /kurzfristige\s+besicherte\s+Ausleihungen\s+seiner\s+Anlagen\s+an\s+bestimmte\s+berechtigte\s+Dritte/i.exec(doc.excerpt)?.[0] ?? '';
+    if (validQuote(quote, doc) && /(?:kann\s+derivative\s+Finanzinstrumente|derivative\s+Finanzinstrumente[^.]{0,100}einsetzen)/i.test(doc.excerpt))
+      return { ...check, finding: 'risk', documentIndex: index, quote,
+        reason: `Das Basisinformationsblatt vom ${doc.period} erlaubt besicherte Wertpapierleihe und den Einsatz von Derivaten. Daraus können Gegenpartei- und Derivaterisiken entstehen; die tatsächliche Nutzung ist damit nicht belegt.` };
+  }
+  if (check.flag === 'regulatory') {
+    const quote = /Die\s+Verwaltungsgesellschaft\s+ist\s+in\s+Irland\s+zugelassen\s+und\s+wird\s+von\s+der\s+Central\s+Bank\s+of\s+Ireland[^.]{0,80}reguliert/i.exec(doc.excerpt)?.[0] ?? '';
+    if (validQuote(quote, doc)) return { ...check, finding: 'no-risk', documentIndex: index, quote,
+      reason: `Das Basisinformationsblatt vom ${doc.period} belegt die Zulassung und Aufsicht der Verwaltungsgesellschaft. Es belegt keinen aktuellen aufsichtsrechtlichen Produktmangel; spätere Änderungen und nicht genannte Verfahren bleiben möglich.` };
+  }
+  return check;
+}
 function qualifyCheck(position: AnalysisPosition, check: RiskCheck, documents: RiskDocument[], set?: RiskDocumentSet): RiskCheck {
   let qualified = qualifyMunichFinancingAndContinuity(position, check, documents);
   qualified = qualifyMunichLegalRisk(position, qualified, documents);
@@ -609,6 +628,7 @@ function qualifyCheck(position: AnalysisPosition, check: RiskCheck, documents: R
   qualified = qualifyLufthansaContinuity(position, qualified, documents);
   qualified = qualifyNovoFinancing(position, qualified, documents);
   qualified = qualifySpaceXRisks(position, qualified, documents);
+  qualified = qualifyGermanFundKid(position, qualified, documents);
   qualified = qualifyQdveProductRisks(position, qualified, documents);
   qualified = qualifyVgwdProductRisks(position, qualified, documents);
   qualified = qualifyApolloEltifProductRisks(position, qualified, documents);
@@ -857,7 +877,7 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     && (check.flag === 'liquidity'
       ? /(?:secondary market|stock exchange|redeem|redemption|liquidity|liquidit|Rückgabe|Sekundärmarkt|Börse)/i.test(check.quote)
       : check.flag === 'structure'
-        ? /(?:derivative|derivatives|secured lending|securities lending|counterparty|Wertpapierleihe|Derivat|Kontrahent)/i.test(check.quote)
+        ? /(?:derivative|derivatives|secured lending|securities lending|counterparty|Wertpapierleihe|Ausleihungen|Derivat|Kontrahent)/i.test(check.quote)
         : /(?:currency|exchange rate|foreign exchange|Währung|Wechselkurs|USD|EUR|GBP)/i.test(check.quote));
   const isStructuralRisk = (check: RiskCheck) => reviewedBitcoinStructuralRisk(check)
     || reviewedApolloStructuralRisk(check) || reviewedEtfStructuralRisk(check);

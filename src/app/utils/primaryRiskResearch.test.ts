@@ -605,7 +605,7 @@ it('loads the dated QDVE KID and current issuer facts for the exact share class'
     expect(result.documents[1].excerpt).toContain('may deviate from the value of the Shares');
     expect(result.documents[1].excerpt).toContain('regulated by the Central Bank of Ireland');
     expect(result.documents[1].source.url).toContain('siteEntryPassthrough=true');
-    expect(result.documents.every(doc => doc.identity === position.isin && doc.excerptVersion === 3)).toBe(true);
+    expect(result.documents.every(doc => doc.identity === position.isin && doc.excerptVersion === 5)).toBe(true);
     expect(fetcher.mock.calls.some(([url]) => url === oldKid)).toBe(false);
     const old = JSON.parse(fs.readFileSync(file, 'utf8'));
     delete old.documents[0].excerptVersion;
@@ -990,4 +990,13 @@ it('rebuilds cached stock excerpts created before the earnings and margin extrac
     expect(second.documents[0].excerpt).toContain('Net earnings attributable');
     expect(second.documents[0].excerptVersion).toBe(7);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+it('extracts lending and derivative evidence even when fund supervision appears first', () => {
+  const text = 'ISIN IE00B3WJKG14. Die Verwaltungsgesellschaft ist in Irland zugelassen und wird reguliert. ' + 'Andere Angaben. '.repeat(100)
+    + 'Der Fonds kann auch kurzfristige besicherte Ausleihungen seiner Anlagen an bestimmte berechtigte Dritte vornehmen. '
+    + 'Die Anlageverwaltungsgesellschaft kann derivative Finanzinstrumente einsetzen.';
+  const excerpt = riskExcerpt(text, 'ETF', false, 'IE00B3WJKG14');
+  expect(excerpt).toContain('kurzfristige besicherte Ausleihungen');
+  expect(excerpt).toContain('derivative Finanzinstrumente');
 });

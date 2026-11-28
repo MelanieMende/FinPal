@@ -281,6 +281,9 @@ const productKeywords = [
   /maturity|coupon|senior|subordinat|collateral|credit risk|fälligkeit|kupon|rang/ig,
   /concentration|holdings|sector|derivative|securities lending|hedg|currency|währung/ig,
   /custody|custodian|counterparty|protocol|governance|regulator|risk factor|risiken/ig,
+  /kurzfristige\s+besicherte\s+Ausleihungen/ig,
+  /derivative\s+Finanzinstrumente/ig,
+  /Verwaltungsgesellschaft\s+ist\s+in\s+Irland\s+zugelassen/ig,
 ];
 const bitcoinKeywords = [
   /Non-upgraded nodes may use and distribute incorrect information/ig,
@@ -454,7 +457,7 @@ export function riskExcerpt(html: string, type: AnalysisPosition['type'] = 'Stoc
 }
 function productDocumentPeriod(text: string, now: number): string | null {
   const dates: number[] = [];
-  const pattern = /(?:as of|as at|dated|date of production|stand|stichtag|daten per)\s*[:]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})/gi;
+  const pattern = /(?:as of|as at|dated|date of production|stand|stichtag|daten per|Dokument wurde erstellt\s+am)\s*[:]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})/gi;
   for (const match of text.matchAll(pattern)) {
     const value = match[1];
     const eu = /^(\d{1,2})[./](\d{1,2})[./](\d{4})$/.exec(value);
@@ -617,7 +620,7 @@ export class PrimaryRiskResearch {
       const document = this.cache.get(source.url);
       if (!document || (position.type !== 'Stock' && !(position.type === 'Crypto' && isBitcoinResearchPosition(position)) && document.identity !== isin)
         || (position.type === 'Stock' && document.excerptVersion !== stockExcerptVersion(isin))
-        || (isin === 'IE00B3WJKG14' && document.excerptVersion !== 3)
+        || (isin === 'IE00B3WJKG14' && document.excerptVersion !== 5)
         || (isin === 'IE00B8GKDB10' && document.excerptVersion !== 2)
         || (isin === APOLLO_ELTIF_ISIN && document.excerptVersion !== 3)) return null;
       documents.push(document);
@@ -1158,7 +1161,7 @@ export class PrimaryRiskResearch {
       const stored = this.cache.get(url);
       if (!forceRefresh && stored && this.now() - (stored.freshnessCheckedAt ?? stored.fetchedAt) < DAY && (stored.freshnessCheckedAt ?? stored.fetchedAt) <= this.now() &&
         (position.type !== 'Stock' || stored.excerptVersion === stockExcerptVersion(position.isin.trim().toUpperCase())) &&
-        (position.isin.trim().toUpperCase() !== 'IE00B3WJKG14' || stored.excerptVersion === 3) &&
+        (position.isin.trim().toUpperCase() !== 'IE00B3WJKG14' || stored.excerptVersion === 5) &&
         (position.isin.trim().toUpperCase() !== 'IE00B8GKDB10' || stored.excerptVersion === 2) &&
         (position.isin.trim().toUpperCase() !== APOLLO_ELTIF_ISIN || stored.excerptVersion === 3) &&
         (position.type === 'Stock' || stored.identity === position.isin.trim().toUpperCase())) {
@@ -1269,7 +1272,7 @@ export class PrimaryRiskResearch {
         const document: RiskDocument = { source: { title: documentTitle, url }, excerpt,
           hash: createHash('sha256').update(data).digest('hex'), fetchedAt: this.now(), freshnessCheckedAt: this.now(), period,
           ...(position.type === 'Stock' ? { excerptVersion: stockExcerptVersion(position.isin.trim().toUpperCase()) } : {}),
-          ...(position.isin.trim().toUpperCase() === 'IE00B3WJKG14' ? { excerptVersion: 3 } : {}),
+          ...(position.isin.trim().toUpperCase() === 'IE00B3WJKG14' ? { excerptVersion: 5 } : {}),
           ...(position.isin.trim().toUpperCase() === 'IE00B8GKDB10' ? { excerptVersion: 2 } : {}),
           ...(position.isin.trim().toUpperCase() === APOLLO_ELTIF_ISIN ? { excerptVersion: 3 } : {}),
           ...(position.isin.trim() ? { identity: position.isin.trim().toUpperCase() } : {}) };

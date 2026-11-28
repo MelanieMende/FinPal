@@ -806,3 +806,15 @@ it('keeps every Munich Re review field readable when reasons are long', () => {
   expect(summary).not.toMatch(/\| cash: K$/);
   expect(summary.length).toBeLessThanOrEqual(3000);
 });
+
+ it('qualifies a German fund KID with wrapped lines and keeps actual use uncertain', () => {
+  const etf = { id: 64, name: 'ETF', isin: 'IE00B3WJKG14', type: 'ETF' } as AnalysisPosition;
+  const kid = { ...document, period: '2026-09-03', source: { title: 'KID', url: 'https://issuer.example/priips.pdf' },
+    excerpt: 'Basisinformationsblatt ISIN IE00B3WJKG14. Die Verwaltungsgesellschaft ist in Irland zugelassen und wird von der Central Bank of Ireland (die ?CBI?) reguliert. Der Fonds kann auch kurzfristige besicherte Ausleihungen seiner Anlagen an bestimmte berechtigte Dritte vornehmen. Die Anlageverwaltungsgesellschaft kann derivative Finanzinstrumente einsetzen.' };
+  const extractedKid = { ...kid, excerpt: riskExcerpt(kid.excerpt, 'ETF', false, etf.isin) };
+  const result = validateRiskAssessment(etf, { documents: [extractedKid], discoveryChecked: true, gaps: [] }, null);
+  expect(result.checks.find(check => check.flag === 'structure')).toMatchObject({ finding: 'risk', documentIndex: 0 });
+  expect(result.checks.find(check => check.flag === 'structure')?.reason).toContain('tatsächliche Nutzung');
+  expect(result.checks.find(check => check.flag === 'regulatory')).toMatchObject({ finding: 'no-risk', documentIndex: 0 });
+  expect(validateRiskAssessment({ ...etf, isin: 'IE00OTHER' }, { documents: [kid], discoveryChecked: true, gaps: [] }, null).checks.find(check => check.flag === 'structure')?.finding).toBe('unknown');
+});

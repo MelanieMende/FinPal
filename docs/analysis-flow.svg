@@ -116,7 +116,7 @@
   <rect x="724" y="1146" width="72" height="20" rx="10" class="ai-badge"/>
   <text x="760" y="1160" text-anchor="middle" class="ai-badge-text">KI</text>
   <text x="600" y="1180" text-anchor="middle" class="node-title">Primärbelege und Risiken auswerten</text>
-  <text x="600" y="1203" text-anchor="middle" class="node-text">Perioden · Fälligkeiten · nicht anwendbar prüfen</text>
+  <text x="600" y="1203" text-anchor="middle" class="node-text">Fonds: Aufsicht · Leihe · Derivate getrennt prüfen</text>
   <text x="600" y="1222" text-anchor="middle" class="small">BTC-Unterlagen: Bestätigung höchstens 3 Monate gültig</text>
 
   <path d="M600 1226 V1280" class="edge"/>

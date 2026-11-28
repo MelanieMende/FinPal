@@ -334,10 +334,14 @@ export function comparableAnalysisSnapshot(value: string): string {
   } catch { return value; }
 }
 
-function tradeStatus(recommendation: AssetRecommendation) {
+function tradeStatus(recommendation: AssetRecommendation, incompleteRisk: boolean) {
   const executable = recommendation.action === 'Kaufen' || recommendation.action === 'Verkaufen';
   return executable
     ? { title: `Nicht blockiert – ${recommendation.action} empfohlen`, detail: 'Der Trade ist freigegeben. Betrag, Kosten und Orderart vor der Ausführung noch einmal prüfen.', color: 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200', icon: 'tick-circle' as const }
+    : incompleteRisk
+      ? { title: 'Blockiert – Risikoprüfung unvollständig', detail: 'Offene Punkte der Risikoprüfung stehen einer Kaufentscheidung im Modell entgegen. Die offenen Punkte stehen in der Risikoprüfung; eine aktuelle Handlungsempfehlung erfordert zudem eine erneute Analyse.', color: 'border-red-400/30 bg-red-500/10 text-red-200', icon: 'ban-circle' as const }
+    : isDeferredRiskReview(recommendation)
+      ? { title: 'Erneut analysieren', detail: 'Die Risikoprüfung wurde aktualisiert. Für eine aktuelle Handlungsempfehlung die Gesamtanalyse erneut starten.', color: 'border-amber-400/30 bg-amber-500/10 text-amber-200', icon: 'warning-sign' as const }
     : isCostBlockedHold(recommendation)
       ? { title: 'Halten – Verkauf aus Kostengründen blockiert', detail: 'Halten ist die aktuelle Entscheidung. Ein Verkauf ist wirtschaftlich nicht sinnvoll, weil seine Gebühren den Positionswert beziehungsweise Erlös aufzehren.', color: 'border-indigo-400/30 bg-indigo-500/10 text-indigo-200', icon: 'pause' as const }
     : isStrategicUnblockedHold(recommendation)
@@ -353,10 +357,15 @@ function tradeStatus(recommendation: AssetRecommendation) {
             : { title: 'Kein Modelltrade vorgesehen', detail: 'Halten ist die aktuelle Entscheidung; es besteht kein gesondert ausgewiesener Ausführungsblocker.', color: 'border-white/15 bg-white/5 text-gray-300', icon: 'pause' as const };
 }
 
-export function AssetRecommendationStatus({ recommendation, assetName }: { recommendation: AssetRecommendation; assetName: string }) {
-  const status = tradeStatus(recommendation);
-  const blocked = isBlockedRecommendation(recommendation) && !isCostBlockedHold(recommendation) && !isStrategicUnblockedHold(recommendation);
-  const label = blocked ? 'Blockiert' : recommendation.action;
+const isDeferredRiskReview = (recommendation: AssetRecommendation) =>
+  recommendation.action === 'Prüfen' && !recommendation.executionBlocker && recommendation.rationale === RISK_REVIEW_DEFERRED_RATIONALE;
+
+export function AssetRecommendationStatus({ recommendation, assetName, risk }: { recommendation: AssetRecommendation; assetName: string; risk?: FundamentalRiskAssessment }) {
+  const incompleteRisk = isDeferredRiskReview(recommendation) && !!risk && (risk.primaryDocumentsChanged === true || (risk.status === 'unknown' && risk.decisionReadiness !== 'reviewed-uncertainty'));
+  const status = tradeStatus(recommendation, incompleteRisk);
+  const deferred = isDeferredRiskReview(recommendation) && !incompleteRisk;
+  const blocked = isBlockedRecommendation(recommendation) && !deferred && !isCostBlockedHold(recommendation) && !isStrategicUnblockedHold(recommendation);
+  const label = deferred ? 'Erneut analysieren' : blocked ? 'Blockiert' : recommendation.action;
   return <Tooltip hoverOpenDelay={0} content={<span className="block max-w-xs text-xs"><strong>Handelsstatus: {status.title}</strong><br />{status.detail}</span>}>
     <span tabIndex={0} aria-label={`${label} – Handelsstatus für ${assetName}`} className={`cursor-help text-xs font-bold outline-none focus:underline ${blocked ? 'text-red-400' : recommendation.action === 'Kaufen' ? 'text-emerald-400' : recommendation.action === 'Verkaufen' ? 'text-red-400' : 'text-indigo-300'}`}>
       {label}
@@ -1000,7 +1009,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               const researchNotice = result.mode === 'local' && rec.risk === 'Online-Suchtreffer wurden ohne semantische Auswertung gesammelt. Unternehmensmeldungen, Fondsunterlagen, Steuern und Spreads müssen vor einer Handlung inhaltlich geprüft werden.' ? rec.risk : null;
               return <article key={rec.assetId} className="min-w-0 rounded-lg border border-white/10 p-4">
               <div className="flex justify-between items-start gap-3"><span className="font-bold text-sm text-white">{assetName}</span>
-                {savedRecommendation ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} />
+                {savedRecommendation ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} />
                   : <span className="text-xs font-semibold text-amber-200">Noch nicht analysiert</span>}
               </div>
               <section aria-label={`${result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'} für ${assetName}`} className="mt-3 min-w-0 rounded border border-indigo-400/20 bg-indigo-500/5 p-3">

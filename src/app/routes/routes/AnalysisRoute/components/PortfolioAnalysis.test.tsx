@@ -201,12 +201,20 @@ it('shows a blocked card status and moves the trade status details into its tool
     <AssetRecommendationStatus assetName="Finanzierung" recommendation={{ ...base, executionBlocker: 'funding-only' }} />
     <AssetRecommendationStatus assetName="Größe" recommendation={{ ...base, executionBlocker: 'scale-only' }} />
     <AssetRecommendationStatus assetName="Prüfbedarf" recommendation={{ ...base, action: 'Prüfen', executionBlocker: null }} />
+    <AssetRecommendationStatus assetName="Aktualisiert" recommendation={{ ...base, action: 'Prüfen', executionBlocker: null, rationale: RISK_REVIEW_DEFERRED_RATIONALE }} />
+    <AssetRecommendationStatus assetName="Offene Risikoprüfung" recommendation={{ ...base, action: 'Prüfen', rationale: RISK_REVIEW_DEFERRED_RATIONALE }} risk={{ key: '1', status: 'unknown', materialRisks: ['concentration'], rationale: 'Produktstruktur: offen', sources: [] }} />
+    <AssetRecommendationStatus assetName="Restunsicherheit" recommendation={{ ...base, action: 'Prüfen', rationale: RISK_REVIEW_DEFERRED_RATIONALE }} risk={{ key: '1', status: 'unknown', decisionReadiness: 'reviewed-uncertainty', materialRisks: ['financing'], rationale: 'Geprüfte Restunsicherheit', sources: [] }} />
+    <AssetRecommendationStatus assetName="Konkreter Blocker" recommendation={{ ...base, action: 'Prüfen', executionBlocker: 'independent', rationale: RISK_REVIEW_DEFERRED_RATIONALE }} />
     <AssetRecommendationStatus assetName="Ohne Trade" recommendation={{ ...base, executionBlocker: null }} />
   </div>);
   expect(screen.getByLabelText('Kaufen – Handelsstatus für Frei')).toHaveTextContent('Kaufen');
   expect(screen.getByLabelText('Blockiert – Handelsstatus für Blockiert')).toHaveTextContent('Blockiert');
   expect(screen.getByLabelText('Halten – Handelsstatus für Kostenblock')).toHaveTextContent('Halten');
   expect(screen.getByLabelText('Halten – Handelsstatus für Strategisch')).toHaveTextContent('Halten');
+  expect(screen.getByLabelText('Erneut analysieren – Handelsstatus für Aktualisiert')).toHaveTextContent('Erneut analysieren');
+  expect(screen.getByLabelText('Blockiert – Handelsstatus für Offene Risikoprüfung')).toHaveTextContent('Blockiert');
+  expect(screen.getByLabelText('Erneut analysieren – Handelsstatus für Restunsicherheit')).toHaveTextContent('Erneut analysieren');
+  expect(screen.getByLabelText('Blockiert – Handelsstatus für Konkreter Blocker')).toHaveTextContent('Blockiert');
   expect(screen.getByLabelText('Blockiert – Handelsstatus für Finanzierung')).toHaveTextContent('Blockiert');
   expect(screen.getByLabelText('Blockiert – Handelsstatus für Größe')).toHaveTextContent('Blockiert');
   expect(screen.getByLabelText('Blockiert – Handelsstatus für Prüfbedarf')).toHaveTextContent('Blockiert');

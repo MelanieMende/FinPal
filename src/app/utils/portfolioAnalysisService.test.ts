@@ -110,6 +110,41 @@ function seedSavedAnalysis(input: PortfolioAnalysisRequest) {
   return savedReport;
 }
 
+it('rejects individual analysis and risk review while newer primary documents are waiting to be loaded', async () => {
+  seedSavedAnalysis(request);
+  const fetcher = jest.fn();
+  const forecast = jest.fn();
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, forecast);
+  jest.spyOn(service, 'getPrimaryDocumentStatus').mockResolvedValue([{ assetId: request.positions[0].id,
+    loadedAt: new Date().toISOString(), needsRefresh: true, freshnessSupported: true,
+    publicationCheckVerified: true, newerReportAvailable: true }]);
+  await expect(service.analyze({ ...request, targetAssetId: request.positions[0].id })).rejects.toThrow('Berichte neu laden');
+  await expect(service.refreshPrimaryRisk(request.positions[0])).rejects.toThrow('Berichte neu laden');
+  await expect(service.refreshMarketForecast(request, request.positions[0].id)).rejects.toThrow('Primärberichte geladen');
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(forecast).not.toHaveBeenCalled();
+});
+
+it('does not assess a holding when a full analysis cannot load its newly discovered documents', async () => {
+  seedSavedAnalysis(noCandidateRequest);
+  const source = { title: 'Report', url: 'https://example.com/report.pdf' };
+  const fetcher = jest.fn().mockResolvedValue(new Response(JSON.stringify(research)));
+  const service = new PortfolioAnalysisService(dir, fetcher);
+  service.saveKey('sk-testOnlyNotARealKey');
+  jest.spyOn(service, 'getPrimaryDocumentStatus').mockResolvedValue([{ assetId: 1, sources: [source], loadedAt: new Date().toISOString(),
+    needsRefresh: true, freshnessSupported: true, publicationCheckVerified: true, newerReportAvailable: true }]);
+  const publication = jest.spyOn(PrimaryRiskResearch.prototype, 'publicationStatus').mockReturnValue({ freshnessSupported: true,
+    freshnessCheckedAt: new Date().toISOString(), freshnessCheckSucceeded: true, freshnessDue: false,
+    newerReportAvailable: true, publicationCheckVerified: true });
+  const collect = jest.spyOn(PrimaryRiskResearch.prototype, 'collect').mockResolvedValue({ documents: [], discoveryChecked: false,
+    gaps: ['Primärdokument konnte nicht aktuell geladen werden: https://example.com/report.pdf'] });
+  try {
+    await expect(service.analyze(noCandidateRequest)).rejects.toThrow('Primärberichte konnten nicht vollständig geladen');
+    expect(collect).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), true, expect.any(Function));
+    expect(fetcher.mock.calls.every(([, options]) => !JSON.parse(String(options?.body)).text?.format)).toBe(true);
+  } finally { publication.mockRestore(); collect.mockRestore(); }
+});
+
 it('restores older analyses without exposing the removed cash comparison', () => {
   const saved = seedSavedAnalysis(request);
   const robust = saved.allocationPlan!.optimization!.robust!;
@@ -197,8 +232,29 @@ it('rechecks invalid risk evidence for a holding during the full analysis', asyn
     expect(result.fundamentalRisks?.find(risk => risk.key === '1')?.materialRisks).toContain('financing');
     expect(fetcher.mock.calls.some(([, options]) => {
       const body = JSON.parse(String(options?.body));
-      return body.text?.format?.name === 'primary_risk_assessment' && JSON.parse(body.input[0].content).invalidChecks?.includes('financing');
+      const input = JSON.parse(body.input[0].content);
+      return body.text?.format?.name === 'primary_risk_assessment' && input.invalidChecks?.includes('financing')
+        && input.evidenceCandidates?.some((item: { flag: string; documentIndex: number; excerpt: string }) => item.flag === 'financing' && item.documentIndex === 0 && item.excerpt.includes('Cash and debt'));
     })).toBe(true);
+  } finally { collect.mockRestore(); }
+});
+
+it('reports the concrete citation error when a risk recheck still returns an invalid quote', async () => {
+  const position = { ...request.positions[0], type: 'Stock' as const, isin: 'DE0001234567', name: 'Example' };
+  const source = { title: 'Report', url: 'https://example.com/report' };
+  const documents: RiskDocumentSet = { documents: [{ source, excerpt: 'The company reports export controls on its products.', hash: 'hash', fetchedAt: Date.now(), period: '2026-09-30' }], gaps: [], discoveryChecked: true };
+  const checks = riskChecksFor('Stock').map(flag => ({ flag, finding: flag === 'regulatory' ? 'risk' : 'unknown', reason: 'Angabe.', documentIndex: flag === 'regulatory' ? 0 : null,
+    quote: flag === 'regulatory' ? 'Invented export controls not found in this report.' : '' }));
+  const fetcher = jest.fn(async () => structuredResponse({ checks, metrics: [], decisionBlocker: null }));
+  const collect = jest.spyOn(PrimaryRiskResearch.prototype, 'collect').mockResolvedValue(documents);
+  try {
+    const input = { ...request, positions: [position] };
+    seedSavedAnalysis(input);
+    const service = new PortfolioAnalysisService(dir, fetcher);
+    service.saveKey('sk-testOnlyNotARealKey');
+    const result = await service.refreshPrimaryRisk(position);
+    expect(result.fundamentalRisks?.find(risk => risk.key === String(position.id))?.rationale).toContain('stimmt nicht wörtlich mit dem angegebenen Berichtsauszug überein');
+    expect(fetcher).toHaveBeenCalledTimes(2);
   } finally { collect.mockRestore(); }
 });
 

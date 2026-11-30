@@ -23,6 +23,26 @@ var API = {
 
 describe('RootRoute component', () => {
 
+  it('checks only due supported primary documents in the background and continues after a failure', async () => {
+    const assets = [1, 2, 3, 4].map(ID => ({ ID, name: `Asset ${ID}`, isin: `ISIN${ID}`, symbol: '', type: 'Stock' }));
+    const getPortfolioPrimaryDocumentStatus = jest.fn().mockResolvedValue([
+      { assetId: 1, sources: [{}], freshnessSupported: true, freshnessDue: true },
+      { assetId: 2, sources: [{}], freshnessSupported: true, freshnessDue: false },
+      { assetId: 3, sources: [], freshnessSupported: true, freshnessDue: true },
+      { assetId: 4, sources: [{}], freshnessSupported: true, freshnessDue: true },
+    ]);
+    const checkPortfolioPrimaryDocumentFreshness = jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({});
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const sendToDB = jest.fn((sql: string) => sql === 'SELECT * FROM assets_v' ? assets : []);
+    window.API = { ...API, sendToDB, getPortfolioPrimaryDocumentStatus, checkPortfolioPrimaryDocumentFreshness,
+      getConfig: jest.fn(() => ({ selectedTab: 'dashboardTab', theme: 'bp5-dark', database: 'test.sqlite3' })) };
+    await act(async () => { render(<RootRoute />); });
+    await waitFor(() => expect(checkPortfolioPrimaryDocumentFreshness).toHaveBeenCalledTimes(2));
+    expect(checkPortfolioPrimaryDocumentFreshness.mock.calls.map(([asset]) => asset.id)).toEqual([1, 4]);
+    expect(sendToDB).toHaveBeenCalledWith(expect.stringContaining('SELECT * FROM cash'));
+    log.mockRestore();
+  });
+
   it('starts research for all loaded assets in the background without waiting for it', async () => {
     const refreshStartupResearch = jest.fn(() => new Promise<void>(() => {}));
     const sendToDB = jest.fn((sql: string) => sql === 'SELECT * FROM assets_v'

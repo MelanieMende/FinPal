@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { AnalysisPosition } from './portfolioAnalysis';
-import { PrimaryRiskAssessmentCache, riskAssessmentSchema, riskFingerprint, riskForModel, validateRiskAssessment,
+import { PrimaryRiskAssessmentCache, riskAssessmentSchema, riskEvidenceCandidates, riskEvidenceFailureReason, riskFingerprint, riskForModel, validateRiskAssessment,
   type PrimaryRiskRecord } from './primaryRiskAssessment';
 import { riskChecksFor, riskChecksForPosition, riskMetricsForPosition } from './assetRiskPolicy';
 import { riskExcerpt, type RiskDocumentSet } from './primaryRiskResearch';
@@ -55,6 +55,79 @@ it('requires document text for every claimed finding and periodized metric', () 
     metric.name === 'cash' ? { ...metric, value: 9 } : metric) });
   expect(wrongNumber.status).toBe('unknown');
   expect(wrongNumber.gaps).toContain('cash: Keine periodisierte Zahl mit überprüfbarer Textstelle.');
+});
+
+it('keeps older cached-report failures as visible reviewed uncertainty when newer evidence covers every check', () => {
+  const now = Date.now();
+  const stock = { ...position, isin: 'DE0001234567', name: 'Example' };
+  const current = { ...document, source: { title: 'Current', url: 'https://example.com/current.pdf' }, period: '2026-09-30', freshnessCheckedAt: now - 1000 };
+  const older = { ...document, source: { title: 'Annual', url: 'https://example.com/annual.pdf' }, period: '2025-12-31', fetchedAt: now - 86400000 * 10 };
+  const gap = `Primärdokument konnte nicht aktuell geladen werden; der gespeicherte Stand wird weiterverwendet: ${older.source.url}`;
+  const documents = { documents: [current, older], discoveryChecked: true, gaps: [gap] };
+  const record = validateRiskAssessment(stock, documents, assessment, now);
+  expect(riskForModel(record)).toMatchObject({ decisionReadiness: 'reviewed-uncertainty', materialRisks: ['financing'], rationale: expect.stringContaining(gap) });
+  expect(riskForModel(validateRiskAssessment(stock, { ...documents, gaps: [gap, 'Weitere wesentliche Daten fehlen.'] }, assessment, now)).decisionReadiness).toBeUndefined();
+  expect(riskForModel(validateRiskAssessment(stock, { ...documents, documents: [{ ...current, freshnessCheckedAt: now - 86400000 }, older] }, assessment, now)).decisionReadiness).toBeUndefined();
+  const incomplete = { ...assessment, checks: assessment.checks.map(check => check.flag === 'regulatory' ? { ...check, finding: 'unknown', documentIndex: null, quote: '' } : check) };
+  expect(riskForModel(validateRiskAssessment(stock, documents, incomplete, now)).decisionReadiness).toBeUndefined();
+});
+
+it('accepts sourced earnings, management continuity and export-control findings for any stock', () => {
+  const stock = { ...position, isin: 'DE0001234567', name: 'Example' };
+  const text = 'Earnings after taxes € million 347 202 643 467. There are no existential risks. China imposes export controls on dual-use goods. The impact on the Group is currently not assessed as material.';
+  const documents = { ...set, documents: [{ ...document, excerpt: text, period: '2026-09-30' }] };
+  const checks = [
+    { flag: 'loss-making', finding: 'no-risk', reason: 'Die ersten neun Monate zeigen einen Gewinn.', documentIndex: 0, quote: 'Earnings after taxes € million 347 202 643 467' },
+    { flag: 'going-concern', finding: 'no-risk', reason: 'Das Management sieht keine existenziellen Risiken; das ist keine Garantie.', documentIndex: 0, quote: 'There are no existential risks.' },
+    { flag: 'regulatory', finding: 'risk', reason: 'Exportkontrollen sind eingetreten; der Bericht bewertet deren Wirkung nicht als wesentlich.', documentIndex: 0, quote: 'China imposes export controls on dual-use goods.' },
+  ];
+  const result = validateRiskAssessment(stock, documents, { checks, metrics: [] });
+  for (const expected of checks) expect(result.checks.find(check => check.flag === expected.flag)).toMatchObject(expected);
+  expect(riskForModel(result).materialRisks).toContain('regulatory');
+  const invalid = validateRiskAssessment(stock, documents, { checks: checks.map(check => ({ ...check, quote: 'This invented text describes export controls.' })), metrics: [] });
+  expect(invalid.checks.filter(check => checks.some(item => item.flag === check.flag)).every(check => check.finding === 'unknown')).toBe(true);
+});
+
+it('accepts wrapped evidence and offers literal targeted candidates without deciding their meaning', () => {
+  const excerpt = 'At the end of July, the ministry imposed export\ncontrols on dual-use goods. The measures include a halt to supplies for the Group. The company does not currently assess the impact as material.';
+  const evidence = { ...set, documents: [{ ...document, excerpt, period: '2026-09-30' }] };
+  const quote = 'the ministry imposed export\ncontrols on dual-use goods.';
+  const checks = [{ flag: 'regulatory', finding: 'risk', reason: 'Beschriebene Exportkontrollen mit begrenzter berichteter Wirkung.', documentIndex: 0, quote }];
+  const stock = { ...position, isin: 'DE0001234567', name: 'Example' };
+  expect(validateRiskAssessment(stock, evidence, { checks, metrics: [] }).checks.find(item => item.flag === 'regulatory')).toMatchObject(checks[0]);
+  const candidates = riskEvidenceCandidates(evidence, ['regulatory']);
+  expect(candidates).toEqual([expect.objectContaining({ flag: 'regulatory', documentIndex: 0, period: '2026-09-30', excerpt: expect.stringContaining('export\ncontrols') })]);
+  expect(excerpt).toContain(candidates[0].excerpt);
+  const wrong = validateRiskAssessment(stock, evidence, { checks: [{ ...checks[0], quote: 'The government imposed sanctions not in the document.' }], metrics: [] });
+  expect(wrong.checks.find(item => item.flag === 'regulatory')?.finding).toBe('unknown');
+});
+
+it('explains why a follow-up citation could not be verified without exposing its contents', () => {
+  expect(riskEvidenceFailureReason('regulatory', set, { checks: [{ flag: 'regulatory', finding: 'risk', documentIndex: 0, quote: 'Invented export controls outside the report.' }] }))
+    .toContain('stimmt nicht wörtlich');
+  expect(riskEvidenceFailureReason('regulatory', set, { checks: [{ flag: 'regulatory', finding: 'risk', documentIndex: 0, quote: 'Cash and cash equivalents were $3 billion at year end.' }] }))
+    .toContain('keinen erkannten Begriff');
+  expect(riskEvidenceFailureReason('regulatory', set, { checks: [{ flag: 'regulatory', finding: 'risk', documentIndex: 5, quote: 'There are no material legal proceedings.' }] }))
+    .toContain('kein gültiges Dokument');
+});
+
+it('keeps a literal finding with its adjacent source context, but rejects unrelated or fabricated text', () => {
+  const stock = { ...position, isin: 'DE0001234567', name: 'Example' };
+  const text = 'Authorities imposed export controls on dual-use goods. The measures include a halt to supplies for Example AG. Cash and cash equivalents were €25 million.';
+  const documents = { ...set, documents: [{ ...document, excerpt: text, period: '2026-09-30' }] };
+  const check = { flag: 'regulatory', finding: 'risk', reason: 'Ein Lieferstopp ist dokumentiert.', documentIndex: 0, quote: 'The measures include a halt to supplies for Example AG.' };
+  const result = validateRiskAssessment(stock, documents, { checks: [check], metrics: [] });
+  const verified = result.checks.find(item => item.flag === 'regulatory')!;
+  expect(verified.finding).toBe('risk');
+  expect(verified.quote).toContain('export controls');
+  expect(verified.quote).toContain(check.quote);
+  expect(text).toContain(verified.quote);
+  const unrelated = { ...check, quote: 'Cash and cash equivalents were €25 million.' };
+  expect(validateRiskAssessment(stock, documents, { checks: [unrelated], metrics: [] }).checks.find(item => item.flag === 'regulatory')?.finding).toBe('unknown');
+  const invented = { ...check, quote: 'The measures include a halt to supplies for another company.' };
+  expect(validateRiskAssessment(stock, documents, { checks: [invented], metrics: [] }).checks.find(item => item.flag === 'regulatory')?.finding).toBe('unknown');
+  const separated = { ...documents, documents: [{ ...documents.documents[0], excerpt: 'Authorities imposed export controls.\n[…]\nThe measures include a halt to supplies for Example AG.' }] };
+  expect(validateRiskAssessment(stock, separated, { checks: [check], metrics: [] }).checks.find(item => item.flag === 'regulatory')?.finding).toBe('unknown');
 });
 
 it('uses McDonalds filed debt schedule and keeps a conditional regulatory risk distinct from a current event', () => {

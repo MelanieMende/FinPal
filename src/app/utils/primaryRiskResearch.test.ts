@@ -6,6 +6,74 @@ import { createHash } from 'node:crypto';
 import type { AnalysisPosition } from './portfolioAnalysis';
 import { PrimaryRiskResearch, riskExcerpt } from './primaryRiskResearch';
 
+it('finds later-period provider reports for a stock without equating copied URLs or earnings releases', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-period-'));
+  try {
+    const isin = 'DE0001234567';
+    const source = { title: 'Half-year', url: 'https://issuer.example/h1.pdf' };
+    const file = path.join(dir, 'documents.json');
+    fs.writeFileSync(file, JSON.stringify({ version: 3, documents: [{ source, excerpt: 'risk', hash: 'hash', fetchedAt: Date.now(), period: '2026-06-30' }], freshnessChecks: [] }));
+    const row = (title: string, code: string, period: string, companyIsin = isin) => ({ id: { q3: 1, release: 2, wrong: 3 }[title], release_datetime: '2026-11-05', title, filing_type: { code }, period_ending_date: period, company: { name: 'Example AG', isins: [companyIsin] }, document_url: `https://cdn.financialreports.eu/${title}.pdf` });
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(JSON.stringify({ count: 3, next: 'next', results: [
+      row('q3', 'IR', '2026-09-30'), row('release', 'ER', '2026-09-30'),
+    ] }))).mockResolvedValueOnce(new Response(JSON.stringify({ count: 3, next: null, results: [row('wrong', 'IR', '2026-09-30', 'DE0000000000')] })));
+    const research = new PrimaryRiskResearch(file, fetcher, () => Date.parse('2026-11-30'), undefined, () => 'key');
+    const result = await research.checkPublicationFreshness({ isin, type: 'Stock' }, [source]);
+    expect(result).toMatchObject({ freshnessSupported: true, newerReportAvailable: true, publicationCheckVerified: false,
+      freshnessCoverage: 'period-comparison-incomplete', discoveredReports: [{ title: 'q3 · Periode bis 2026-09-30', url: 'https://cdn.financialreports.eu/q3.pdf' }] });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(new PrimaryRiskResearch(file, fetcher, () => Date.parse('2026-11-30'), undefined, () => 'key').publicationStatus({ isin, type: 'Stock' }, [source]).newerReportAvailable).toBe(true);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('does not certify a partial period comparison when the directory is truncated', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-period-incomplete-'));
+  try {
+    const source = { title: 'Half-year', url: 'https://issuer.example/h1.pdf' };
+    const file = path.join(dir, 'documents.json');
+    fs.writeFileSync(file, JSON.stringify({ version: 3, documents: [{ source, excerpt: 'risk', hash: 'hash', fetchedAt: Date.now(), period: '2026-06-30' }], freshnessChecks: [] }));
+    const fetcher = jest.fn().mockResolvedValue(new Response(JSON.stringify({ count: 2, next: null, results: [] })));
+    const research = new PrimaryRiskResearch(file, fetcher, Date.now, undefined, () => 'key');
+    const position = { isin: 'DE0001234567', type: 'Stock' as const };
+    await expect(research.checkPublicationFreshness(position, [source])).rejects.toThrow('unvollständig');
+    expect(research.publicationStatus(position, [source]).publicationCheckVerified).toBe(false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('loads a discovered provider report only after the PDF confirms issuer and reporting period', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-provider-report-'));
+  try {
+    const position = { id: 81, name: 'Example', isin: 'DE0001234567', symbol: 'EX', type: 'Stock' } as AnalysisPosition;
+    const source = { title: 'Half-year', url: 'https://issuer.example/h1.pdf' };
+    const url = 'https://cdn.financialreports.eu/new.pdf';
+    const file = path.join(dir, 'documents.json');
+    const now = Date.parse('2026-11-30');
+    fs.writeFileSync(file, JSON.stringify({ version: 3, documents: [{ source, excerpt: 'risk', hash: 'hash', fetchedAt: now, period: '2026-06-30' }], freshnessChecks: [] }));
+    const row = { id: 1, title: 'Quarterly report', release_datetime: '2026-11-05', filing_type: { code: 'IR' }, period_ending_date: '2026-09-30', company: { name: 'Example AG', isins: [position.isin] }, document_url: url };
+    let report = 'Example AG financial report 30/9/2026. Financial risks and liquidity. Revenue and cash flow financial liabilities.';
+    const fetcher = jest.fn(async (address: string) => address.includes('/filings/?')
+      ? new Response(JSON.stringify({ count: 1, next: null, results: [row] }))
+      : new Response(report, { headers: { 'content-type': 'application/pdf' } }));
+    const research = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now, undefined, () => 'key');
+    await research.checkPublicationFreshness(position, [source]);
+    const result = await research.collect(position, undefined, [], true);
+    expect(result.documents).toEqual([expect.objectContaining({ source: expect.objectContaining({ url }), period: '2026-09-30', identity: position.isin })]);
+    expect(result.discoveryChecked).toBe(true);
+    report = 'Different company financial report 30/9/2026. Financial risks and liquidity.';
+    fs.writeFileSync(path.join(dir, 'second.json'), JSON.stringify({ version: 3, documents: [{ source, excerpt: 'risk', hash: 'hash', fetchedAt: now, period: '2026-06-30' }], freshnessChecks: [] }));
+    const second = new PrimaryRiskResearch(path.join(dir, 'second.json'), fetcher as unknown as typeof fetch, () => now, undefined, () => 'key');
+    await second.checkPublicationFreshness(position, [source]);
+    expect((await second.collect(position, undefined, [], true)).documents).toHaveLength(0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('retains dated bond issuance and maturity evidence without inferring that it remains outstanding', () => {
+  const text = 'Example AG quarterly report. Example AG successfully placed a €500 million bond on the capital market, maturing in May 2031 with a coupon of 3.375%. The transaction was completed in May 2026.';
+  const excerpt = riskExcerpt(text, 'Stock', false, 'DE0001234567');
+  expect(excerpt).toContain('placed a €500 million bond on the capital market, maturing in May 2031');
+  expect(excerpt).not.toContain('outstanding');
+});
+
 it('checks an iShares directory, loads the matching fund documents and detects changes at stable URLs', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-ishares-'));
   const file = path.join(dir, 'documents.json');
@@ -52,6 +120,46 @@ it('checks an iShares directory, loads the matching fund documents and detects c
     wrongIsin = false;
     broken = true;
     await expect(research.checkPublicationFreshness(position, sources)).rejects.toThrow();
+    expect(research.publicationStatus(position, sources)).toMatchObject({ freshnessCheckSucceeded: false, publicationCheckVerified: false, newerReportAvailable: true });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('checks Vanguard fund directories by share class and compares loaded PDFs even at stable URLs', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-vanguard-'));
+  const file = path.join(dir, 'documents.json');
+  const isin = 'IE00B8GKDB10';
+  const position = { id: 72, name: 'FTSE All-World High Dividend Yield USD', isin, symbol: 'VGWD', type: 'ETF' } as AnalysisPosition;
+  const page = 'https://global.vanguard.com/de-de/investment-products/etf/equities/9506/example';
+  const links = [
+    ['KID', `https://fund-docs.vanguard.com/${isin.toLowerCase()}_priipskid_de.pdf`],
+    ['Verkaufsprospekt', 'https://fund-docs.vanguard.com/etf-prospectus-en.pdf'],
+    ['Jahresbericht', 'https://fund-docs.vanguard.com/etf-annual-report.pdf'],
+    ['Zwischenbericht', 'https://fund-docs.vanguard.com/etf-semiannual-report.pdf'],
+  ];
+  const html = `<meta name="isin" content="${isin}">` + links.map(([label, url]) => `<europe-core-document-link><a href="${url}"><span>${label}</span></a></europe-core-document-link>`).join('');
+  const source = { title: 'Produktseite', url: page };
+  const pdf = `%PDF-1.4 Vanguard FTSE All World High Dividend Yield ${isin} Risiken Risiko Anlageziel`;
+  let changed = false;
+  let badPage = false;
+  const fetcher = jest.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === page) return new Response(badPage ? html.replace(isin, 'IE00B8GKDB11') : html, { headers: { 'content-type': 'text/html' } });
+    return new Response(pdf + (changed && url.includes('annual-report') ? ' changed' : ''), { headers: { 'content-type': 'application/pdf' } });
+  });
+  try {
+    const now = Date.now();
+    fs.writeFileSync(file, JSON.stringify({ version: 3, documents: [{ source, excerpt: `Risk ${isin}`, hash: createHash('sha256').update(html).digest('hex'), fetchedAt: now, period: null, identity: isin }], freshnessChecks: [] }));
+    let research = new PrimaryRiskResearch(file, fetcher as typeof fetch, () => now);
+    expect(await research.checkPublicationFreshness(position, [source])).toMatchObject({ freshnessMethod: 'vanguard', publicationCheckVerified: true, newerReportAvailable: true, discoveredReports: expect.arrayContaining([{ title: 'KID', url: links[0][1] }]) });
+    const loaded = await research.collect(position, undefined, [source], true);
+    const sources = loaded.documents.map(document => document.source);
+    expect(sources.map(item => item.url)).toEqual(expect.arrayContaining([page, ...links.map(item => item[1])]));
+    research = new PrimaryRiskResearch(file, fetcher as typeof fetch, () => now);
+    expect(await research.checkPublicationFreshness(position, sources)).toMatchObject({ publicationCheckVerified: true, newerReportAvailable: false });
+    changed = true;
+    expect(await research.checkPublicationFreshness(position, sources)).toMatchObject({ newerReportAvailable: true });
+    badPage = true;
+    await expect(research.checkPublicationFreshness(position, sources)).rejects.toThrow('Anteilsklasse');
     expect(research.publicationStatus(position, sources)).toMatchObject({ freshnessCheckSucceeded: false, publicationCheckVerified: false, newerReportAvailable: true });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

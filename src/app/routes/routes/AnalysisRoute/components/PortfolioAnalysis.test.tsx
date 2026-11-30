@@ -7,7 +7,7 @@ import { setDividendsInternal } from '../../../../store/dividends/dividends.redu
 import { analysisProgressReceived, analyzePortfolio, ANALYSIS_LOG_KEY } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import AssetList from '../../AssetsRoute/components/AssetList/AssetList';
 import { buildAnalysisPositions } from '../../../../utils/portfolioAnalysis';
-import PortfolioAnalysis, { ANALYSIS_PROFILE_KEY, ANALYSIS_MODEL_KEY, ANALYSIS_REASONING_KEY, AssetRecommendationStatus, AssetResearchIndicator, PrimaryDocumentsIndicator, RiskReview, comparableAnalysisSnapshot } from './PortfolioAnalysis';
+import PortfolioAnalysis, { ANALYSIS_PROFILE_KEY, ANALYSIS_MODEL_KEY, ANALYSIS_REASONING_KEY, AssetRecommendationStatus, AssetResearchIndicator, PrimaryDocumentsIndicator, RiskReview, comparableAnalysisSnapshot, primaryFreshnessNeedsCheck } from './PortfolioAnalysis';
 import AnalysisRoute from '../AnalysisRoute';
 import { MARKET_PRICE_UPDATED_AT_KEY, MARKET_PRICE_UPDATED_EVENT } from '../../../../utils/syncTimestamps';
 import { tradeDecisionFixture } from '../../../../../testing/fixtures/tradeDecision';
@@ -82,6 +82,59 @@ it('shows cached search results for a held asset without a saved recommendation'
   fireEvent.click(within(section).getByText('Online-Recherche: gültig'));
   expect(within(section).getByText('1 Nachrichtentreffer')).toBeInTheDocument();
   expect(within(section).getByRole('link', { name: 'Gefundene Meldung' })).toHaveAttribute('href', 'https://example.com/news');
+});
+
+it('blocks an unverified report status, sorts it before reanalysis, and clears it after a successful check', async () => {
+  const report = await window.API.analyzePortfolio!({} as never);
+  report.mode = 'ai';
+  report.recommendations = [
+    { assetId: 1, action: 'Prüfen', rationale: RISK_REVIEW_DEFERRED_RATIONALE, risk: '', sourceIndexes: [], executionBlocker: null },
+    { assetId: 2, action: 'Kaufen', rationale: 'Gespeicherte Empfehlung', risk: '', sourceIndexes: [], executionBlocker: null },
+  ];
+  report.fundamentalRisks = [{ key: '1', status: 'assessed', materialRisks: [], rationale: '', sources: [] }];
+  const source = { title: 'Bericht', url: 'https://example.com/report' };
+  const pending = { assetId: 2, loadedAt: new Date().toISOString(), sources: [source], needsRefresh: true,
+    freshnessSupported: true, publicationCheckVerified: false, freshnessCheckSucceeded: false };
+  window.API.getPortfolioPrimaryDocumentStatus = jest.fn().mockResolvedValue([pending]);
+  window.API.checkPortfolioPrimaryDocumentFreshness = jest.fn().mockResolvedValue({ ...pending, needsRefresh: false,
+    freshnessCheckSucceeded: true, publicationCheckVerified: true, freshnessCheckedAt: new Date().toISOString() });
+  const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = { provider: 'api', positions: buildAnalysisPositions(assets), priceUpdatedAt: null,
+    profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 } };
+  const store = setupStore({ assets });
+  store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: '' }, 'initial', { request, snapshot: '' }));
+  render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store });
+  await screen.findByLabelText('Blockiert – Handelsstatus für Crypto Asset');
+  const blockedCard = screen.getByRole('region', { name: 'KI-Analyseergebnis für Crypto Asset' }).closest('article')!;
+  const deferredCard = screen.getByRole('region', { name: 'KI-Analyseergebnis für Stock Asset' }).closest('article')!;
+  expect(blockedCard.compareDocumentPosition(deferredCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(blockedCard).getByText('Primärberichte: Aktualität prüfen')).toBeInTheDocument();
+  expect(screen.getByLabelText('Erneut analysieren – Handelsstatus für Stock Asset')).toBeInTheDocument();
+  fireEvent.click(within(blockedCard).getByRole('button', { name: 'Aktualität der Primärberichte prüfen' }));
+  await screen.findByLabelText('Kaufen – Handelsstatus für Crypto Asset');
+  expect(deferredCard.compareDocumentPosition(blockedCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('blocks a saved buy and disables analysis until newly discovered documents are loaded', async () => {
+  const report = await window.API.analyzePortfolio!({} as never);
+  report.mode = 'ai';
+  report.recommendations[1] = { assetId: 2, action: 'Kaufen', rationale: 'Gespeicherte Empfehlung', risk: '', sourceIndexes: [] };
+  const source = { title: 'Bericht', url: 'https://example.com/report' };
+  window.API.getPortfolioPrimaryDocumentStatus = jest.fn().mockResolvedValue([{ assetId: 2, loadedAt: new Date().toISOString(), sources: [source],
+    needsRefresh: true, freshnessSupported: true, freshnessMethod: 'vanguard', publicationCheckVerified: true,
+    freshnessCheckSucceeded: true, freshnessCheckedAt: new Date().toISOString(), newerReportAvailable: true }]);
+  const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = { provider: 'api', positions: buildAnalysisPositions(assets), priceUpdatedAt: null,
+    profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 } };
+  const store = setupStore({ assets });
+  store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: '' }, 'initial', { request, snapshot: '' }));
+  render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store });
+  const label = await screen.findByLabelText('Blockiert – Handelsstatus für Crypto Asset');
+  const card = screen.getByRole('region', { name: 'KI-Analyseergebnis für Crypto Asset' }).closest('article')!;
+  expect(within(card).getByText('Primärberichte: neue oder geänderte Unterlagen · neu laden')).toBeInTheDocument();
+  expect(within(card).getByRole('button', { name: 'Asset 2 neu analysieren' })).toBeDisabled();
+  expect(within(card).getByRole('button', { name: 'Unternehmens- und Produktrisiken für Asset 2 prüfen' })).toBeDisabled();
+  expect(within(card).getByRole('button', { name: 'Primärberichte neu laden' })).toBeEnabled();
+  fireEvent.mouseEnter(label);
+  expect(await screen.findByText('Vor der Analyse zuerst die neuen oder geänderten Berichte laden.')).toBeInTheDocument();
 });
 
 it('distinguishes old cached research links without calling them primary sources', async () => {
@@ -454,6 +507,28 @@ it('explains a failed primary report freshness check', () => {
   expect(screen.getByText(/FinancialFilings-Abfrage fehlgeschlagen \(HTTP 403\)/)).toBeInTheDocument();
 });
 
+it('shows a completed but limited period comparison without asking for the same check again', () => {
+  const now = Date.now();
+  const source = { title: 'Quartalsbericht', url: 'https://example.com/q3.pdf' };
+  const risk: import('../../../../utils/robustForecastModel').FundamentalRiskAssessment = { key: '1', status: 'assessed', materialRisks: [], rationale: 'Geprüft.', sources: [], primaryDocuments: [source] };
+  const props = { risk, openSource: jest.fn(), onReload: jest.fn(), onCheck: jest.fn(), disabled: false, loading: false, forceReload: false };
+  const status = { assetId: 1, loadedAt: new Date(now - 10 * 86400000).toISOString(), sources: [source], needsRefresh: true,
+    freshnessSupported: true, freshnessMethod: 'financialfilings' as const, freshnessCheckedAt: new Date(now).toISOString(),
+    freshnessCheckSucceeded: true, publicationCheckVerified: false, freshnessCoverage: 'period-comparison-incomplete' as const };
+  const { rerender } = render(<PrimaryDocumentsIndicator {...props} now={now} status={status} />);
+  expect(primaryFreshnessNeedsCheck(status, risk, now)).toBe(false);
+  expect(screen.getByText('Primärberichte: Periodenabgleich durchgeführt · Abdeckung offen')).toBeInTheDocument();
+  expect(screen.queryByText('Für diese Berichte liegt kein gültiger Abgleich vor. Bitte die Aktualität prüfen.')).not.toBeInTheDocument();
+  expect(screen.getByText(/keine Berichte mit neuerem Periodenende gefunden/)).toBeInTheDocument();
+  rerender(<PrimaryDocumentsIndicator {...props} now={now + 86400000} status={status} />);
+  expect(primaryFreshnessNeedsCheck(status, risk, now + 86400000)).toBe(true);
+  expect(screen.getByText('Primärberichte: Aktualität prüfen')).toBeInTheDocument();
+  rerender(<PrimaryDocumentsIndicator {...props} now={now} status={{ ...status, newerReportAvailable: true }} />);
+  expect(screen.getByText(/möglicherweise neuere Berichte gefunden/)).toBeInTheDocument();
+  rerender(<PrimaryDocumentsIndicator {...props} now={now} status={{ ...status, freshnessCheckSucceeded: false }} />);
+  expect(screen.getByText('Primärberichte: Aktualität prüfen')).toBeInTheDocument();
+});
+
 it('shows a successful FinancialFilings check as current without a manual SEDAR action', () => {
   const now = Date.now();
   const source = { title: 'Bericht', url: 'https://example.com/report' };
@@ -467,6 +542,30 @@ it('shows a successful FinancialFilings check as current without a manual SEDAR 
   expect(screen.queryByRole('button', { name: /SEDAR/ })).not.toBeInTheDocument();
 });
 
+it('shows documented risks and the cached older-report uncertainty without calling the review incomplete', () => {
+  const risk: import('../../../../utils/robustForecastModel').FundamentalRiskAssessment = { key: '1', status: 'unknown', decisionReadiness: 'reviewed-uncertainty',
+    materialRisks: ['financing', 'regulatory'], sources: [], rationale: 'Finanzierung: Risiko belegt (Anleihe.)\nRegulatorische Risiken: Risiko belegt (Exportkontrollen.)\nPrimärberichte: geprüfte Restunsicherheit (Älterer Bericht aus Cache.)' };
+  render(<RiskReview risk={risk} openSource={jest.fn()} />);
+  expect(screen.getByText('Wesentliche Risiken · Restunsicherheit')).toBeInTheDocument();
+  expect(screen.getByText(/Ältere Berichte konnten nicht erneut geladen werden/)).toBeInTheDocument();
+  expect(screen.queryByText('Geprüft · offene Punkte')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('Befunde anzeigen'));
+  expect(screen.getByText(/Älterer Bericht aus Cache/)).toBeVisible();
+});
+
+it('explains Vanguard document changes and offers a reload', () => {
+  const now = Date.now();
+  const source = { title: 'Vanguard KID', url: 'https://fund-docs.vanguard.com/example.pdf' };
+  render(<PrimaryDocumentsIndicator risk={{ key: '1', status: 'unknown', materialRisks: [], rationale: '', sources: [] }}
+    now={now} status={{ assetId: 1, loadedAt: new Date(now).toISOString(), sources: [source], needsRefresh: true,
+      freshnessSupported: true, freshnessMethod: 'vanguard', freshnessCheckedAt: new Date(now).toISOString(),
+      freshnessCheckSucceeded: true, publicationCheckVerified: true, newerReportAvailable: true, discoveredReports: [source] }}
+    openSource={jest.fn()} onReload={jest.fn()} disabled={false} loading={false} forceReload={false} />);
+  expect(screen.getByText(/neue oder geänderte Unterlagen/)).toBeInTheDocument();
+  expect(screen.getByText(/Vanguard-Dokumentenverzeichnis und geladene PDFs abgeglichen/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Primärberichte neu laden' })).toBeInTheDocument();
+});
+
 it('shows a due report reload from the document load time even after a recent risk review', () => {
   const loaded = Date.parse('2026-10-14T10:00:00Z');
   const risk: import('../../../../utils/robustForecastModel').FundamentalRiskAssessment = { key: '1', status: 'assessed', materialRisks: [], rationale: 'Geprüft.', sources: [],
@@ -477,8 +576,8 @@ it('shows a due report reload from the document load time even after a recent ri
   const { rerender } = render(<PrimaryDocumentsIndicator {...props}
     status={{ assetId: 1, loadedAt: new Date(loaded).toISOString(), freshnessCheckedAt: new Date(loaded).toISOString(), needsRefresh: false }} />);
   expect(screen.getByText(/Primärberichte: geladen · Aktualität offen/)).toBeInTheDocument();
-  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei Analyse fällig');
-  expect(screen.getByText(/^Berichte zuletzt geladen:/).tagName).toBe('P');
+  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei App-Start oder Analyse fällig');
+  expect(screen.getByText(/^Bericht zuletzt geladen:/).tagName).toBe('P');
   expect(screen.getByText(/^Risiken zuletzt geprüft:/).tagName).toBe('P');
   expect(screen.getByRole('button', { name: 'Aktualität der Primärberichte prüfen' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Primärberichte neu laden' })).toBeInTheDocument();
@@ -488,19 +587,19 @@ it('shows a due report reload from the document load time even after a recent ri
   rerender(<PrimaryDocumentsIndicator {...props} now={loaded + 60 * 60 * 1000}
     status={{ assetId: 1, loadedAt: new Date(loaded).toISOString(), freshnessCheckedAt: new Date(loaded + 60 * 60 * 1000).toISOString(), needsRefresh: false }} />);
   expect(screen.getByText('Primärberichte: geladen · aktuell')).toBeInTheDocument();
-  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei Analyse in 24 Std. 00 Min.');
+  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei App-Start oder Analyse nach 24 Std. 00 Min.');
   rerender(<PrimaryDocumentsIndicator {...props} now={loaded + 2 * 60 * 60 * 1000}
     status={{ assetId: 1, loadedAt: new Date(loaded).toISOString(), freshnessCheckedAt: new Date(loaded + 60 * 60 * 1000).toISOString(), needsRefresh: false }} />);
-  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei Analyse in 23 Std. 00 Min.');
+  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei App-Start oder Analyse nach 23 Std. 00 Min.');
   expect(screen.queryByText(/Nach 24 Stunden/)).not.toBeInTheDocument();
   rerender(<PrimaryDocumentsIndicator {...props} now={loaded + 2 * 60 * 60 * 1000}
     status={{ assetId: 1, loadedAt: new Date(loaded).toISOString(), freshnessCheckedAt: new Date(loaded + 60 * 60 * 1000).toISOString(), needsRefresh: true, newerReportAvailable: true, publicationCheckVerified: true, freshnessCheckSucceeded: true }} />);
-  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei Analyse in 23 Std. 00 Min.');
+  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('erneute Prüfung bei App-Start oder Analyse nach 23 Std. 00 Min.');
   expect(screen.getByText(/neuer Bericht verfügbar/)).toBeInTheDocument();
   rerender(<PrimaryDocumentsIndicator {...props} now={loaded + 2 * 60 * 60 * 1000}
     status={{ assetId: 1, loadedAt: new Date(loaded).toISOString(), freshnessCheckedAt: new Date(loaded + 60 * 60 * 1000).toISOString(), needsRefresh: true, freshnessCheckSucceeded: false, publicationCheckVerified: false, freshnessSupported: true }} />);
   expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('Prüfung fehlgeschlagen');
-  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('nächster automatischer Versuch bei Analyse in 23 Std. 00 Min.');
+  expect(screen.getByText(/^Aktualität zuletzt geprüft:/)).toHaveTextContent('nächster automatischer Versuch bei App-Start oder Analyse nach 23 Std. 00 Min.');
   rerender(<PrimaryDocumentsIndicator {...props} now={loaded + 2 * 60 * 60 * 1000}
     status={{ assetId: 1, loadedAt: new Date(loaded).toISOString(), freshnessCheckedAt: new Date(loaded + 60 * 60 * 1000).toISOString(), needsRefresh: false, freshnessCheckSucceeded: true, publicationCheckVerified: false, freshnessSupported: true, freshnessCoverage: 'sec-no-periodic-reports' }} />);
   expect(screen.getByText(/SEC-Verzeichnis geprüft · Prospektaktualität offen/)).toBeInTheDocument();

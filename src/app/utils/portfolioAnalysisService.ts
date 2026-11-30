@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { decisionProfileInstructions, protectedCashEUR } from './decisionProfile';
 import path from 'node:path';
 import { safeStorage } from 'electron';
+import { inspectFilings } from './filingsDiagnostic';
 import type { ChatGptAuth } from './chatGptAuth';
 import { PortfolioResearchCache, RESEARCH_CACHE_TTL_MS, RESEARCH_POLICY } from './portfolioResearchCache';
 import { forecastResearchGaps, forecastResearchRequirements, forecastCoverageInstructions, forecastRecoveryInstructions, reviewedUnavailableForecasts } from './forecastResearch';
@@ -21,7 +22,7 @@ import { candidateForecastPosition, validCandidateMarketQuote, type CandidateMar
 import type { DeterministicResearchProvider, DeterministicResearchResult } from './deterministicOnlineResearch';
 import { PrimaryRiskResearch, type RiskDocumentSet } from './primaryRiskResearch';
 import { TradeRepublicContractDocumentStore } from './tradeRepublicContractDocuments';
-import { PrimaryRiskAssessmentCache, addRiskReviewContext, primaryDocumentsFingerprint, riskReviewInput, riskAssessmentSchema, riskForModel, validateRiskAssessment,
+import { PrimaryRiskAssessmentCache, addRiskReviewContext, primaryDocumentsFingerprint, riskReviewInput, riskEvidenceCandidates, riskEvidenceFailureReason, riskAssessmentSchema, riskForModel, validateRiskAssessment,
   type PrimaryRiskRecord } from './primaryRiskAssessment';
 import { allRiskCheckNames, riskReviewInstructions } from './assetRiskPolicy';
 import {
@@ -476,6 +477,14 @@ export class PortfolioAnalysisService {
     fs.writeFileSync(this.filingsKeyFile, safeStorage.encryptString(key.trim()), { mode: 0o600 });
   }
   forgetFilingsKey(): void { if (fs.existsSync(this.filingsKeyFile)) fs.unlinkSync(this.filingsKeyFile); }
+  async inspectFilings(isin: string): Promise<import('./filingsDiagnostic').FilingsDiagnostic> {
+    if (!fs.existsSync(this.filingsKeyFile)) throw new Error('Kein FinancialFilings-Schlüssel gespeichert.');
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Die sichere Schlüsselspeicherung ist nicht verfügbar.');
+    let key: string;
+    try { key = safeStorage.decryptString(fs.readFileSync(this.filingsKeyFile)); }
+    catch { throw new Error('Der gespeicherte FinancialFilings-Schlüssel kann nicht entschlüsselt werden. Bitte in FinPal erneut speichern.'); }
+    return inspectFilings(typeof isin === 'string' ? isin.trim().toUpperCase() : '', key, this.requestFetch);
+  }
   saveKey(key: string): void {
     if (typeof key !== 'string' || !/^sk-[A-Za-z0-9_-]{10,500}$/.test(key.trim())) throw new Error('Bitte einen gültigen OpenAI-API-Schlüssel eingeben.');
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Die sichere Schlüsselspeicherung ist auf diesem System nicht verfügbar.');
@@ -554,11 +563,12 @@ export class PortfolioAnalysisService {
             const position = saved.request.positions.find((item: import('./portfolioAnalysis').AnalysisPosition) => String(item.id) === risk.key);
             if (!position || !risk.primaryDocuments?.length || risk.primaryDocumentsChanged || !risk.primaryDocumentsCheckedAt
               || risk.primaryDocumentsFingerprintVersion !== 2) return risk;
-            const set = this.primaryRiskResearch.reuseCached(position, risk.primaryDocuments);
+            const set = this.primaryRiskResearch.reuseCached(position, risk.primaryDocuments)
+              ?? this.primaryRiskResearch.cachedForSavedReview(position, risk.primaryDocuments);
             if (!set || primaryDocumentsFingerprint(set) !== risk.primaryDocumentsFingerprint) return risk;
             const record = this.primaryRiskCache.get(position, set);
             if (!record || new Date(record.checkedAt).toISOString() !== risk.primaryDocumentsCheckedAt
-              || !(record.documentNotes?.length || record.checks.some(check => check.notApplicable))) return risk;
+              || !(record.documentNotes?.length || record.checks.some(check => check.notApplicable) || record.reviewedCachedReports)) return risk;
             const updated = riskForModel(record);
             if (JSON.stringify(updated.materialRisks) !== JSON.stringify(risk.materialRisks)
               || JSON.stringify(updated.decisionBlocker ?? null) !== JSON.stringify(risk.decisionBlocker ?? null)) return risk;
@@ -600,28 +610,36 @@ export class PortfolioAnalysisService {
     const missingIncome = position.type === 'Stock' && record.checks.some(check => check.flag === 'loss-making' && check.finding === 'risk')
       && !record.metrics.some(metric => metric.name === 'net-income');
     const missingMaturities = position.type === 'Stock' && !record.metrics.some(metric => metric.name === 'debt-maturities')
-      && set.documents.some(document => /(?:principal amount|outstanding (?:notes|debt|borrowings))[\s\S]{0,300}\b(?:maturing|matures?|maturity|due)\b[\s\S]{0,100}\b20\d{2}\b/i.test(document.excerpt));
+      && set.documents.some(document => /(?:(?:principal amount|outstanding (?:notes|debt|borrowings))[\s\S]{0,300}|(?:issued|placed|issuance of)[\s\S]{0,100}?(?:bonds?|notes?)[\s\S]{0,180}?)\b(?:maturing|matures?|maturity|due)\b[\s\S]{0,100}\b20\d{2}\b/i.test(document.excerpt));
     if (!invalidChecks.length && !missingIncome && !missingMaturities) return record;
     try {
       const correction = await this.response(key, model, provider, effort, {
-        instructions: `${riskReviewInstructions(position)} Prüfe die genannten offenen Felder gezielt erneut. Gib für jeden belegten Befund eine zusammenhängende wörtliche Textstelle mit höchstens 400 Zeichen und dem richtigen Dokumentindex an. Nenne bei weiterhin offenen Feldern den konkreten Grund. Erfasse fehlende Kennzahlen nur mit Zahl, Einheit, Zeitraum und wörtlichem Beleg. Negative Tabellenwerte in Klammern sind negative Zahlen. Verwechsle Kreditrahmen nicht mit abgerufenen Schulden oder sonstigen Verpflichtungen. Wenn nicht eindeutig, lasse die Angabe offen.`,
-        input: [{ role: 'user', content: JSON.stringify({ ...riskReviewInput(position, set), invalidChecks, missingIncome, missingMaturities }) }],
+        instructions: `${riskReviewInstructions(position)} Prüfe die genannten offenen Felder gezielt erneut. evidenceCandidates sind Suchhilfen, keine fertigen Befunde: Beurteile ihre Bedeutung im Dokumentkontext und wähle gegebenenfalls eine zusammenhängende wörtliche Teilstelle mit höchstens 400 Zeichen, dem passenden Suchbegriff und dem richtigen Dokumentindex. Nenne bei weiterhin offenen Feldern den konkreten Grund. Erfasse fehlende Kennzahlen nur mit Zahl, Einheit, Zeitraum und wörtlichem Beleg. Negative Tabellenwerte in Klammern sind negative Zahlen. Verwechsle Kreditrahmen nicht mit abgerufenen Schulden oder sonstigen Verpflichtungen. Wenn nicht eindeutig, lasse die Angabe offen.`,
+        input: [{ role: 'user', content: JSON.stringify({ ...riskReviewInput(position, set), invalidChecks, evidenceCandidates: riskEvidenceCandidates(set, invalidChecks), missingIncome, missingMaturities }) }],
         text: { format: { type: 'json_schema', name: 'primary_risk_assessment', strict: true, schema: riskAssessmentSchema(position) } },
       }, signal, onActivity, onRetry);
-      const retry = validateRiskAssessment(position, set, JSON.parse(responseText(correction, 'analysis')), Date.now(), record.key);
+      const correctionValue = JSON.parse(responseText(correction, 'analysis'));
+      const retry = validateRiskAssessment(position, set, correctionValue, Date.now(), record.key);
       const replacements = retry.checks.filter(check => invalidChecks.includes(check.flag)
         && (check.finding !== 'unknown' || check.reason !== 'Kein überprüfbarer Befund mit Textstelle.'));
       const addedMetrics = retry.metrics.filter(metric => !record.metrics.some(item => item.name === metric.name));
-      const checks = record.checks.map(check => replacements.find(item => item.flag === check.flag) ?? check);
+      const checks = record.checks.map(check => replacements.find(item => item.flag === check.flag) ??
+        (invalidChecks.includes(check.flag) ? { ...check, reason: riskEvidenceFailureReason(check.flag, set, correctionValue) } : check));
       const replacedFlags = new Set(replacements.map(check => check.flag));
       const gaps = record.gaps.filter(gap => !replacedFlags.has(gap.split(':', 1)[0] as typeof invalidChecks[number])
         && !addedMetrics.some(metric => gap.startsWith(`${metric.name}:`)));
+      for (const check of checks) if (invalidChecks.includes(check.flag) && !replacedFlags.has(check.flag)) {
+        const index = gaps.findIndex(gap => gap.startsWith(`${check.flag}:`));
+        if (index >= 0) gaps[index] = `${check.flag}: ${check.reason}`;
+      }
       for (const check of replacements) if (check.finding === 'unknown') gaps.push(`${check.flag}: ${check.reason}`);
       const decisionBlocker = record.decisionBlocker && checks.some(check => check.flag === record.decisionBlocker!.flag && check.finding === 'unknown') ? record.decisionBlocker : undefined;
       return { ...record, checks, metrics: [...record.metrics, ...addedMetrics], gaps, decisionBlocker, status: gaps.length ? 'unknown' : 'assessed' };
     } catch (error) {
       if (signal.aborted) throw error;
-      return record;
+      const message = 'Die gezielte Nachprüfung konnte technisch nicht abgeschlossen werden.';
+      return { ...record, checks: record.checks.map(check => invalidChecks.includes(check.flag) ? { ...check, reason: message } : check),
+        gaps: record.gaps.map(gap => invalidChecks.some(flag => gap.startsWith(`${flag}:`)) ? `${gap.split(':', 1)[0]}: ${message}` : gap) };
     }
   }
 
@@ -688,9 +706,13 @@ export class PortfolioAnalysisService {
     const previous = this.getLastResult();
     if (!previous) throw new Error('Für die Forecast-Aktualisierung ist zuerst eine gespeicherte Analyse erforderlich.');
     const savedRequest = JSON.parse(fs.readFileSync(this.resultFile, 'utf8')).request as PortfolioAnalysisRequest;
-    const blockedPositions = positions.filter(position => savedRequest.positions.some(saved => saved.id === position.id && saved.type === position.type
+    const reportStatuses = await this.getPrimaryDocumentStatus(positions);
+    const waitingReports = new Set(reportStatuses.filter(status => status.newerReportAvailable).map(status => status.assetId));
+    if (assetId !== undefined && waitingReports.has(assetId))
+      throw new Error(`Für ${positions[0].name} müssen zuerst neue oder geänderte Primärberichte geladen werden.`);
+    const blockedPositions = positions.filter(position => waitingReports.has(position.id) || (savedRequest.positions.some(saved => saved.id === position.id && saved.type === position.type
       && saved.isin.trim().toUpperCase() === position.isin.trim().toUpperCase())
-      && previous.report.fundamentalRisks?.some(risk => risk.key === String(position.id) && !!risk.decisionBlocker));
+      && previous.report.fundamentalRisks?.some(risk => risk.key === String(position.id) && !!risk.decisionBlocker)));
     if (assetId !== undefined && blockedPositions.length)
       throw new Error(`Für ${positions[0].name} ist ein konkreter Datenblocker gespeichert. Bitte zuerst die Risikoprüfung klären.`);
     const eligiblePositions = positions.filter(position => !blockedPositions.includes(position));
@@ -789,6 +811,8 @@ export class PortfolioAnalysisService {
     const request = currentInvestorContext ? { ...savedRequest, investorContext: currentInvestorContext } : savedRequest;
     const oldRisk = previous.report.fundamentalRisks?.find(item => item.key === String(asset.id)
       && (savedPosition || item.primaryDocumentIdentity?.type === asset.type && item.primaryDocumentIdentity.isin === asset.isin.trim().toUpperCase()));
+    if (!documentsOnly && (await this.getPrimaryDocumentStatus([asset]))[0]?.newerReportAvailable)
+      throw new Error('Neue oder geänderte Primärberichte sind verfügbar. Bitte zuerst „Berichte neu laden“ auswählen.');
     const oldSources = oldRisk?.primaryDocuments ?? [];
     const publication = await this.primaryRiskResearch.lufthansaReportFreshness(position, oldSources);
     const checkedPublication = this.primaryRiskResearch.publicationStatus(position, oldSources);
@@ -931,6 +955,8 @@ export class PortfolioAnalysisService {
         throw new Error('Bitte zuerst eine Portfolio-Analyse erstellen.');
       }
       request = { ...request, positions: request.positions.filter(position => position.id === request.targetAssetId) };
+      if ((await this.getPrimaryDocumentStatus(request.positions))[0]?.newerReportAvailable)
+        throw new Error('Neue oder geänderte Primärberichte sind verfügbar. Bitte zuerst „Berichte neu laden“ auswählen.');
     }
     if (typeof snapshot !== 'string' || snapshot.length > 1_000_000) throw new Error('Der Analyse-Datenstand ist ungültig.');
     if (this.running) throw new Error('Eine Portfolio-Analyse läuft bereits.');
@@ -1106,6 +1132,7 @@ export class PortfolioAnalysisService {
       const reviewedUnavailableKeys = researchResults.flatMap(result => reviewedUnavailableForecasts(result.text, securities));
       const primaryRiskRecords: PrimaryRiskRecord[] = [];
       const riskPositions = request.positions;
+      const currentDocumentStatuses = await this.getPrimaryDocumentStatus(riskPositions);
       researchTotal = riskPositions.length;
       researchCompleted = 0;
       if (researchTotal) { stage = 'risk-review'; notify(true); }
@@ -1117,7 +1144,9 @@ export class PortfolioAnalysisService {
         const savedPosition = savedPublicationRequest?.positions.find(item => item.id === position.id && item.type === position.type
           && item.isin.trim().toUpperCase() === position.isin.trim().toUpperCase()
           && (position.isin.trim() || item.symbol.trim().toUpperCase() === position.symbol.trim().toUpperCase()));
-        const savedSources = savedPosition ? savedForPublication?.report.fundamentalRisks?.find(risk => risk.key === String(position.id))?.primaryDocuments ?? [] : [];
+        const status = currentDocumentStatuses.find(item => item.assetId === position.id);
+        const savedSources = status?.newerReportAvailable ? status.sources ?? []
+          : savedPosition ? savedForPublication?.report.fundamentalRisks?.find(risk => risk.key === String(position.id))?.primaryDocuments ?? [] : [];
         let publication = this.primaryRiskResearch.publicationStatus(position, savedSources);
         let publicationFailed = false;
         if (savedSources.length && publication.freshnessSupported && publication.freshnessDue) {
@@ -1130,22 +1159,32 @@ export class PortfolioAnalysisService {
             logEvent('Aktualität konnte nicht zuverlässig geprüft werden.', position.id);
           }
         }
+        const reportsNeedReload = publication.newerReportAvailable;
+        if (reportsNeedReload && request.targetAssetId !== undefined)
+          throw new Error(`${position.name}: Neue oder geänderte Primärberichte sind verfügbar. Bitte zuerst „Berichte neu laden“ auswählen.`);
         const reusable = publication.publicationCheckVerified && !publication.newerReportAvailable
           ? this.primaryRiskResearch.reuseCached(position, savedSources) : null;
-        const set = reusable ?? await this.primaryRiskResearch.collect(position, controller.signal, sourceHints, false, step => {
+        const set = reusable ?? await this.primaryRiskResearch.collect(position, controller.signal, sourceHints, reportsNeedReload, step => {
           activeRiskStep = step; notify(true);
         });
         const currentSources = set.documents.map(document => document.source);
         const currentPublication = this.primaryRiskResearch.publicationStatus(position, currentSources);
-        if (!publicationFailed && currentSources.length && currentPublication.freshnessSupported && currentPublication.freshnessDue) {
+        let newlyDiscoveredReports = false;
+        if (!publicationFailed && currentSources.length && currentPublication.freshnessSupported && (currentPublication.freshnessDue || reportsNeedReload)) {
           try {
             const checked = await this.primaryRiskResearch.checkPublicationFreshness(position, currentSources);
             logEvent(checked.newerReportAvailable ? 'Aktualität geprüft: Neue Berichte verfügbar.' : 'Aktualität geprüft: Keine neueren Berichte gefunden.', position.id);
+            newlyDiscoveredReports = checked.newerReportAvailable;
           } catch {
             if (controller.signal.aborted) throw controller.signal.reason;
+            if (reportsNeedReload) throw new Error(`${position.name}: Neue oder geänderte Primärberichte konnten nicht vollständig geladen und abgeglichen werden.`);
             logEvent('Aktualität konnte nicht zuverlässig geprüft werden.', position.id);
           }
         }
+        if (newlyDiscoveredReports)
+          throw new Error(`${position.name}: Neue oder geänderte Primärberichte sind verfügbar. Bitte zuerst „Berichte neu laden“ auswählen.`);
+        if (reportsNeedReload && (!currentSources.length || set.gaps.some(gap => gap.startsWith('Primärdokument konnte nicht aktuell geladen werden:'))))
+          throw new Error(`${position.name}: Neue oder geänderte Primärberichte konnten nicht vollständig geladen werden.`);
         logEvent(`Primärbericht-Prüfung: ${set.documents.length} Dokumente verfügbar${set.discoveryChecked ? '' : '; Dokumentensuche nicht abgeschlossen'}.`, position.id);
         addRiskReviewContext(position, set, request.investorContext);
         let record = this.primaryRiskCache.get(position, set);

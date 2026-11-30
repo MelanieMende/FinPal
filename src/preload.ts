@@ -94,6 +94,7 @@ contextBridge.exposeInMainWorld('API', {
   forgetPortfolioAIKey: () => ipcRenderer.invoke('portfolio-ai:forget-key'),
   savePortfolioFilingsKey: (key: string) => ipcRenderer.invoke('portfolio-ai:save-filings-key', key),
   forgetPortfolioFilingsKey: () => ipcRenderer.invoke('portfolio-ai:forget-filings-key'),
+  inspectPortfolioFilings: (isin: string) => ipcRenderer.invoke('portfolio-ai:inspect-filings', isin),
   signInPortfolioChatGpt: (clientId?: string) => ipcRenderer.invoke('portfolio-ai:chatgpt-sign-in', clientId),
   cancelPortfolioChatGptSignIn: () => ipcRenderer.invoke('portfolio-ai:chatgpt-cancel'),
   signOutPortfolioChatGpt: () => ipcRenderer.invoke('portfolio-ai:chatgpt-sign-out'),

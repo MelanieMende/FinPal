@@ -39,6 +39,23 @@ export function riskReviewInput(position: AnalysisPosition, set: RiskDocumentSet
       period: document.period, excerpt: document.excerpt })) };
 }
 
+/** Locate possible evidence for a follow-up; the model still judges its meaning. */
+export function riskEvidenceCandidates(set: RiskDocumentSet, flags: RiskCheckName[]) {
+  return flags.flatMap(flag => set.documents.flatMap((document, documentIndex) => {
+    const pattern = riskEvidenceTerms[flag];
+    const matcher = new RegExp(pattern.source.replace(/ /g, '\\s+'), `${pattern.flags.replace(/g/g, '')}g`);
+    const matches = [...document.excerpt.matchAll(matcher)].slice(0, 2);
+    return matches.map(match => {
+      const index = match.index ?? 0;
+      const previousBoundary = document.excerpt.lastIndexOf('\n[…]\n', index);
+      const nextBoundary = document.excerpt.indexOf('\n[…]\n', index);
+      const start = Math.max(previousBoundary < 0 ? 0 : previousBoundary + 5, index - 120);
+      const end = Math.min(nextBoundary < 0 ? document.excerpt.length : nextBoundary, index + match[0].length + 620);
+      return { flag, documentIndex, period: document.period, excerpt: document.excerpt.slice(start, end).trim() };
+    });
+  }).slice(0, 6));
+}
+
 export const RISK_POLICY = ASSET_RISK_POLICY_VERSION;
 function riskInstrumentId(position: AnalysisPosition): string {
   // BTC has no ISIN. Use its canonical network symbol for product and risk identity.
@@ -71,6 +88,7 @@ export interface PrimaryRiskRecord {
   status: 'assessed' | 'unknown';
   checks: RiskCheck[];
   decisionBlocker?: { flag: RiskCheckName; reason: string };
+  reviewedCachedReports?: boolean;
   metrics: RiskMetric[];
   documentNotes?: { kind: 'payables-maturity'; period: string; text: string; documentIndex: number; quote: string }[];
   gaps: string[];
@@ -96,6 +114,64 @@ const normalized = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerC
 function validQuote(quote: unknown, document: RiskDocument | undefined): quote is string {
   return !!document && typeof quote === 'string' && quote.trim().length >= 12 && quote.length <= 400 &&
     normalized(document.excerpt).includes(normalized(quote));
+}
+function qualifyCachedReportFailures(position: AnalysisPosition, record: PrimaryRiskRecord, documents: RiskDocument[]): PrimaryRiskRecord {
+  const prefix = 'Primärdokument konnte nicht aktuell geladen werden; der gespeicherte Stand wird weiterverwendet: ';
+  const failedUrls = record.gaps.filter(gap => gap.startsWith(prefix)).map(gap => gap.slice(prefix.length));
+  const requiredChecks = riskChecksForPosition(position);
+  const completeChecks = requiredChecks.every(flag => record.checks.filter(check => check.flag === flag).length === 1)
+    && record.checks.length === requiredChecks.length && record.checks.every(check => check.finding !== 'unknown' && check.documentIndex !== null
+      && validQuote(check.quote, documents[check.documentIndex]));
+  const completeMetrics = riskMetricsForPosition(position).every(name => record.metrics.some(metric => metric.name === name
+    && Number.isInteger(metric.documentIndex) && validQuote(metric.quote, documents[metric.documentIndex]) && quoteContainsValue(metric.quote, metric.value)));
+  const failedDocuments = failedUrls.map(url => documents.find(document => document.source.url === url));
+  const newer = documents.some(document => !failedUrls.includes(document.source.url) && !!document.period
+    && Number.isFinite(Date.parse(document.period)) && Number.isFinite(document.freshnessCheckedAt)
+    && document.freshnessCheckedAt! <= record.checkedAt && record.checkedAt - document.freshnessCheckedAt! < 24 * 60 * 60 * 1000
+    && failedDocuments.every(old => !!old?.period && Number.isFinite(Date.parse(old.period)) && document.period! > old.period));
+  const reviewed = position.type === 'Stock' && record.status === 'unknown' && !record.decisionBlocker && completeChecks && completeMetrics
+    && failedUrls.length > 0 && failedUrls.length === record.gaps.length && failedDocuments.every(Boolean) && newer;
+  if (!!record.reviewedCachedReports === reviewed) return record;
+  return { ...record, reviewedCachedReports: reviewed || undefined };
+}
+/** Include a nearby field term only when it and the exact quote form one short source passage. */
+function evidenceQuote(flag: RiskCheckName, quote: unknown, document: RiskDocument | undefined): string | null {
+  if (!validQuote(quote, document)) return null;
+  if (riskEvidenceTerms[flag].test(normalized(quote))) return quote;
+  const flatQuote = quote.replace(/\s+/g, ' ').trim();
+  const fragments = document!.excerpt.split(/\n\s*\[…]\s*\n/);
+  for (const fragment of fragments) {
+    const text = fragment.replace(/\s+/g, ' ').trim();
+    const index = text.toLocaleLowerCase().indexOf(flatQuote.toLocaleLowerCase());
+    if (index < 0) continue;
+    const matcher = new RegExp(riskEvidenceTerms[flag].source, `${riskEvidenceTerms[flag].flags.replace(/g/g, '')}g`);
+    const candidates = [...text.matchAll(matcher)].flatMap(match => {
+      const begin = match.index ?? 0, end = begin + match[0].length;
+      if (begin > index) return [];
+      const start = Math.min(begin, index), finish = Math.max(end, index + flatQuote.length);
+      if (finish - start > 400 || (begin > index ? begin - (index + flatQuote.length) : index - end) > 200) return [];
+      const between = begin < index ? text.slice(end, index) : text.slice(index + flatQuote.length, begin);
+      const boundaries = (between.match(/[.!?](?:\s|$)/g) ?? []).length;
+      if (boundaries > 1 || (boundaries === 1 && !/\b(?:the|these|those|such|this)\s+(?:measures|restrictions|controls|sanctions|requirements|regulations|obligations|facilities|loans|bonds)\b/i.test(between + ' ' + flatQuote))) return [];
+      return [{ text: text.slice(start, finish), length: finish - start }];
+    }).sort((a, b) => a.length - b.length);
+    if (candidates.length && validQuote(candidates[0].text, document)) return candidates[0].text;
+  }
+  return null;
+}
+export function riskEvidenceFailureReason(flag: RiskCheckName, set: RiskDocumentSet, response: unknown): string {
+  const checks = response && typeof response === 'object' && Array.isArray((response as { checks?: unknown }).checks)
+    ? (response as { checks: unknown[] }).checks : [];
+  const matches = checks.filter(item => item && typeof item === 'object' && (item as RiskCheck).flag === flag) as RiskCheck[];
+  if (matches.length !== 1) return 'Die Nachprüfung lieferte keinen eindeutigen Befund für dieses Prüffeld.';
+  const check = matches[0];
+  if (check.finding === 'unknown') return 'Die Nachprüfung lieferte keinen belegten Befund für dieses Prüffeld.';
+  if (!Number.isInteger(check.documentIndex) || !set.documents[check.documentIndex!]) return 'Die Nachprüfung verwies auf kein gültiges Dokument.';
+  if (typeof check.quote !== 'string' || check.quote.trim().length < 12 || check.quote.length > 400)
+    return 'Die Textstelle der Nachprüfung ist leer, zu kurz oder länger als 400 Zeichen.';
+  if (!validQuote(check.quote, set.documents[check.documentIndex!])) return 'Die Textstelle der Nachprüfung stimmt nicht wörtlich mit dem angegebenen Berichtsauszug überein.';
+  if (!evidenceQuote(flag, check.quote, set.documents[check.documentIndex!])) return 'Die Textstelle der Nachprüfung enthält auch im unmittelbar belegten Kontext keinen erkannten Begriff für dieses Prüffeld.';
+  return 'Die Nachprüfung lieferte keinen vollständig überprüfbaren Befund.';
 }
 function quoteContainsValue(quote: string, value: number): boolean {
   return [...quote.matchAll(/\(\s*\d[\d,.]*\s*\)|-?\d[\d,.]*/g)].some(match => {
@@ -742,7 +818,7 @@ function qualifyMcdRegulatoryRisk(position: AnalysisPosition, check: RiskCheck, 
 }
 export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet): string {
   return createHash('sha256').update(JSON.stringify({ policy: RISK_POLICY, isin: riskInstrumentId(position),
-    type: position.type, decisionBlockerVersion: 1, ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
+    type: position.type, decisionBlockerVersion: 1, ...(position.type === 'Stock' ? { stockEvidenceVersion: 4 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
     ...(position.isin.trim().toUpperCase() === 'DE0008430026' ? { munichReviewVersion: 4 } : {}),
     ...(position.isin.trim().toUpperCase() === 'US84615Q1031' ? { spaceXReviewVersion: 4 } : {}),
     ...(position.type === 'Crypto' ? { cryptoReviewVersion: 1 } : {}),
@@ -785,15 +861,15 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
     const matches = input.filter(item => item && typeof item === 'object' && (item as RiskCheck).flag === flag);
     const check = matches.length === 1 ? matches[0] as RiskCheck : undefined;
     const document = Number.isInteger(check?.documentIndex) ? set.documents[check!.documentIndex!] : undefined;
+    const verifiedQuote = check?.finding !== 'unknown' ? evidenceQuote(flag, check?.quote, document) : null;
     if (!check || !['risk', 'no-risk', 'unknown'].includes(check.finding) || typeof check.reason !== 'string'
-      || !check.reason.trim() || (check.finding !== 'unknown' && (!validQuote(check.quote, document)
-        || !riskEvidenceTerms[flag].test(check.quote)))) {
+      || !check.reason.trim() || (check.finding !== 'unknown' && !verifiedQuote)) {
       const fallback = qualifyCheck(position,
         { flag, finding: 'unknown', reason: 'Kein überprüfbarer Befund mit Textstelle.', documentIndex: null, quote: '' }, set.documents, set);
       if (fallback.finding === 'unknown') gaps.push(`${flag}: ${fallback.reason}`);
       return fallback;
     }
-    const qualified = qualifyCheck(position, check, set.documents, set);
+    const qualified = qualifyCheck(position, verifiedQuote && verifiedQuote !== check.quote ? { ...check, quote: verifiedQuote } : check, set.documents, set);
     if (qualified.finding === 'unknown') gaps.push(`${flag}: ${qualified.reason.trim()}`);
     return { flag, finding: qualified.finding, reason: qualified.reason.trim().slice(0, 700),
       documentIndex: qualified.finding === 'unknown' && qualified === check ? null : qualified.documentIndex,
@@ -841,11 +917,11 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
   }
   if (!set.discoveryChecked && !isBitcoinResearchPosition(position))
     gaps.push('Neueste Primärberichte konnten nicht verlässlich abgeglichen werden.');
-  return enrichStockDocumentEvidence(position, { key, isin: riskInstrumentId(position), fingerprint: riskFingerprint(position, set), documentsFingerprint: primaryDocumentsFingerprint(set),
+  return qualifyCachedReportFailures(position, enrichStockDocumentEvidence(position, { key, isin: riskInstrumentId(position), fingerprint: riskFingerprint(position, set), documentsFingerprint: primaryDocumentsFingerprint(set),
     ...(isSpaceX(position) ? { excerptVersion: set.documents.find(spaceXQuarter)?.excerptVersion } : {}),
     ...(decisionBlocker ? { decisionBlocker } : {}),
     checkedAt: now, status: gaps.length ? 'unknown' : 'assessed', checks, metrics, gaps: [...new Set(gaps)],
-    sources: set.documents.map(doc => doc.source) }, set.documents);
+    sources: set.documents.map(doc => doc.source) }, set.documents), set.documents);
 }
 export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessment {
   const decisionBlocker = record.decisionBlocker && record.checks.some(check => check.flag === record.decisionBlocker!.flag && check.finding === 'unknown')
@@ -999,7 +1075,8 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     : record.gaps.filter(gap => !/^(?:loss-making|low-margin|underwriting|solvency|financing|going-concern|regulatory|net-income|operating-margin|combined-ratio|solvency-ratio|cash|debt-maturities):/.test(gap));
   const notes = (record.documentNotes ?? []).map(note => `${note.text} Stand ${note.period}.`);
   const lines = [...(decisionBlocker ? [`Konkreter Datenblocker: ${decisionBlocker.reason}`] : []), ...details, ...metrics, ...notes,
-    ...gaps.map(gap => gap.startsWith('debt-maturities:') ? reviewedDebtResidual
+    ...gaps.map(gap => record.reviewedCachedReports && gap.startsWith('Primärdokument konnte nicht aktuell geladen werden; der gespeicherte Stand wird weiterverwendet: ')
+      ? `Primärberichte: geprüfte Restunsicherheit (${gap})` : gap.startsWith('debt-maturities:') ? reviewedDebtResidual
       ? 'Finanzschulden: geprüfte Restunsicherheit (In den geprüften Berichtsauszügen sind Betrag und Fälligkeit nicht belegt; daraus folgt nicht, dass keine Finanzschulden bestehen.)'
       : gap.replace('debt-maturities:', 'Finanzschulden:') : gap)];
   const visible: string[] = [];
@@ -1012,7 +1089,7 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     primaryDocumentsCheckedAt: new Date(record.checkedAt).toISOString(), primaryDocuments: record.sources,
     ...(record.isin === 'US84615Q1031' && record.excerptVersion ? { primaryExcerptVersion: record.excerptVersion } : {}),
     ...(record.documentsFingerprint ? { primaryDocumentsFingerprint: record.documentsFingerprint, primaryDocumentsFingerprintVersion: 2 as const } : {}),
-    ...(!decisionBlocker && (reviewedStockResidual || reviewedMunichUncertainty || reviewedMondelezUncertainty || reviewedMcdUncertainty || reviewedNovoUncertainty || reviewedLufthansaUncertainty || reviewedBitcoinUncertainty || reviewedApolloUncertainty)
+    ...(!decisionBlocker && (record.reviewedCachedReports || reviewedStockResidual || reviewedMunichUncertainty || reviewedMondelezUncertainty || reviewedMcdUncertainty || reviewedNovoUncertainty || reviewedLufthansaUncertainty || reviewedBitcoinUncertainty || reviewedApolloUncertainty)
       ? { decisionReadiness: 'reviewed-uncertainty' as const } : {}),
     ...(decisionBlocker ? { decisionBlocker } : {}),
     materialRisks, ...(structuralRisks.length ? { structuralRisks } : {}), rationale: visible.join('\n'), sources: record.sources };
@@ -1097,12 +1174,14 @@ export class PrimaryRiskAssessmentCache {
     }
     const enriched = enrichStockDocumentEvidence(position, record, set.documents);
     if (enriched !== record) { record = enriched; this.set(record); }
+    const reviewedSources = qualifyCachedReportFailures(position, record, set.documents);
+    if (reviewedSources !== record) { record = reviewedSources; this.set(record); }
     // Retry transient source failures after a day. A reviewed evidence gap remains
     // reusable until the source documents or policy change.
     if (record.status === 'unknown' && Date.now() - record.checkedAt >= 24 * 60 * 60 * 1000
       && (!set.documents.length || !set.discoveryChecked || record.gaps.some(gap =>
         /konnten? nicht|nicht verfügbar|kein lesbares aktuelles|nicht verlässlich/i.test(gap)))) return null;
-    if (set.gaps.length || !set.discoveryChecked) return { ...record, status: 'unknown',
+    if (set.gaps.length || !set.discoveryChecked) return { ...record, status: 'unknown', reviewedCachedReports: undefined,
       gaps: [...new Set([...record.gaps, ...set.gaps, ...(!set.discoveryChecked ? ['Neueste Primärberichte konnten nicht verlässlich abgeglichen werden.'] : [])])] };
     return record;
   }

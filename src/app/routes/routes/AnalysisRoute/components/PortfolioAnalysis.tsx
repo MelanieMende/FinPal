@@ -108,7 +108,16 @@ export function AssetResearchIndicator({ status, now }: { status?: AssetResearch
         : 'Status der gespeicherten Online-Recherche nicht verfügbar.'}
   </p>;
 }
-export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onReload, onCheck, checking = false, disabled, loading, forceReload, excerptNeedsRefresh = false }: { risk: FundamentalRiskAssessment; now: number; status?: import('../../../../utils/portfolioAnalysis').PrimaryDocumentStatus; openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void; onReload: () => void; onCheck?: () => void; checking?: boolean; disabled: boolean; loading: boolean; forceReload: boolean; excerptNeedsRefresh?: boolean }) {
+type DocumentStatus = import('../../../../utils/portfolioAnalysis').PrimaryDocumentStatus;
+export function primaryFreshnessNeedsCheck(status: DocumentStatus | undefined, risk: FundamentalRiskAssessment | undefined, now: number, excerptNeedsRefresh = false) {
+  const checkedAt = status?.freshnessCheckedAt ? Date.parse(status.freshnessCheckedAt) : NaN;
+  const recent = Number.isFinite(checkedAt) && checkedAt <= now && now - checkedAt < 24 * 60 * 60 * 1000;
+  const coverageOpen = status?.freshnessCheckSucceeded === true && recent
+    && (status.freshnessCoverage === 'sec-no-periodic-reports' || status.freshnessCoverage === 'sec-prospectus-incomplete' || status.freshnessCoverage === 'period-comparison-incomplete');
+  return status?.freshnessSupported === true && status.publicationCheckVerified === false
+    && !status.newerReportAvailable && !risk?.primaryDocumentsChanged && !coverageOpen && !excerptNeedsRefresh;
+}
+export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onReload, onCheck, checking = false, disabled, loading, forceReload, excerptNeedsRefresh = false }: { risk: FundamentalRiskAssessment; now: number; status?: DocumentStatus; openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void; onReload: () => void; onCheck?: () => void; checking?: boolean; disabled: boolean; loading: boolean; forceReload: boolean; excerptNeedsRefresh?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const checkedAt = risk.primaryDocumentsCheckedAt ? Date.parse(risk.primaryDocumentsCheckedAt) : NaN;
   const loadedAt = status?.loadedAt ? Date.parse(status.loadedAt) : NaN;
@@ -117,12 +126,13 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
     && now - freshnessCheckedAt < 24 * 60 * 60 * 1000;
   const remainingMinutes = Math.max(0, Math.ceil((freshnessCheckedAt + 24 * 60 * 60 * 1000 - now) / 60000));
   const checkWithinWindow = Number.isFinite(freshnessCheckedAt) && freshnessCheckedAt <= now && now - freshnessCheckedAt < 24 * 60 * 60 * 1000;
-  const validity = checkWithinWindow ? `${status?.freshnessCheckSucceeded === false ? 'nächster automatischer Versuch' : 'erneute Prüfung'} bei Analyse in ${Math.floor(remainingMinutes / 60)} Std. ${String(remainingMinutes % 60).padStart(2, '0')} Min.` : 'erneute Prüfung bei Analyse fällig';
+  const validity = checkWithinWindow ? `${status?.freshnessCheckSucceeded === false ? 'nächster automatischer Versuch' : 'erneute Prüfung'} bei App-Start oder Analyse nach ${Math.floor(remainingMinutes / 60)} Std. ${String(remainingMinutes % 60).padStart(2, '0')} Min.` : 'erneute Prüfung bei App-Start oder Analyse fällig';
   const newReportAwaitingReview = risk.primaryDocumentsChanged === true;
   const reportVersionAvailable = status?.newerReportAvailable === true;
-  const publicationCheckUnverified = status?.freshnessSupported === true && status.publicationCheckVerified === false;
+  const publicationCheckUnverified = primaryFreshnessNeedsCheck(status, risk, now, excerptNeedsRefresh);
   const noPeriodicReports = status?.freshnessCoverage === 'sec-no-periodic-reports' && status.freshnessCheckSucceeded === true && checkWithinWindow;
   const prospectusIncomplete = status?.freshnessCoverage === 'sec-prospectus-incomplete' && status.freshnessCheckSucceeded === true && checkWithinWindow;
+  const periodComparisonIncomplete = status?.freshnessCoverage === 'period-comparison-incomplete' && status.freshnessCheckSucceeded === true && checkWithinWindow;
   const documents = (status?.sources ?? risk.primaryDocuments ?? []).filter(source => source && typeof source.url === 'string' && typeof source.title === 'string');
   return <section aria-label="Primärberichte" className="my-3 min-w-0 rounded border border-white/10 bg-slate-950/25 p-3">
     <div className="flex min-w-0 flex-col gap-2">
@@ -131,9 +141,10 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
         <Icon icon={current && !excerptNeedsRefresh && !newReportAwaitingReview ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />
         <span className="min-w-0 break-words">Primärberichte: {loading && forceReload ? 'wird ausgeführt'
           : excerptNeedsRefresh ? 'neuer Auszug erforderlich'
-            : reportVersionAvailable ? status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : status?.freshnessMethod === 'ishares' ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
+            : reportVersionAvailable ? status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
               : newReportAwaitingReview ? 'Berichte geladen · Risikoprüfung ausstehend'
                 : noPeriodicReports || prospectusIncomplete ? 'SEC-Verzeichnis geprüft · Prospektaktualität offen'
+                : periodComparisonIncomplete ? 'Periodenabgleich durchgeführt · Abdeckung offen'
                 : publicationCheckUnverified ? 'Aktualität prüfen'
                   : current ? 'geladen · aktuell' : documents.length ? 'geladen · Aktualität offen' : 'keine Berichte geladen'}</span>
         <Icon icon="chevron-right" size={12} aria-hidden="true" className="ml-auto shrink-0 text-gray-500 transition-transform group-open:rotate-90" />
@@ -149,18 +160,21 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
     </div>
     </div>
       <div id={`primary-documents-details-${risk.key}`} hidden={!expanded} className="mt-2 min-w-0 space-y-2 border-t border-white/10 pt-2">
-        {(status?.freshnessMethod === 'financialfilings' || status?.freshnessMethod === 'ishares') && <div className="space-y-1 text-xs text-amber-200">
-          <p className="m-0">{status.freshnessMethod === 'ishares' ? 'iShares-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : 'Berichtsverzeichnis von FinancialFilings abgefragt.'}</p>
+        {(status?.freshnessMethod === 'financialfilings' || status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') && <div className="space-y-1 text-xs text-amber-200">
+          <p className="m-0">{status.freshnessMethod === 'ishares' ? 'iShares-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : status.freshnessMethod === 'vanguard' ? 'Vanguard-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : 'Berichtsverzeichnis von FinancialFilings abgefragt.'}</p>
+          {status.freshnessCoverage === 'period-comparison-incomplete' && <p className="m-0">Verglichen wurden Berichte mit neuerem Periodenende. Änderungen innerhalb derselben Periode und die Vollständigkeit der Anbieterabdeckung bleiben offen.</p>}
           {status.discoveredReports?.map(source => <p className="m-0 break-all" key={source.url}><a href={source.url} onClick={event => openSource(event, source.url)} target="_blank" rel="noopener noreferrer" className="text-indigo-300 underline">{source.title}</a></p>)}
         </div>}
         {newReportAwaitingReview
           ? <p className="m-0 text-xs text-amber-200">Berichte wurden neu geladen. Die inhaltliche Risikoprüfung steht noch aus; bitte „Risiken neu prüfen“ wählen.</p>
           : reportVersionAvailable
-            ? <p className="m-0 text-xs text-amber-200">{status?.freshnessMethod === 'financialfilings' ? 'Der Anbieter meldet möglicherweise neuere Berichte. Die Treffer müssen geprüft werden und werden noch nicht automatisch übernommen.' : status?.freshnessMethod === 'ishares' ? 'iShares führt noch nicht geladene oder geänderte Unterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : 'Ein neuer Bericht ist verfügbar. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.'}</p>
+            ? <p className="m-0 text-xs text-amber-200">{status?.freshnessMethod === 'financialfilings' ? status.freshnessCoverage === 'period-comparison-incomplete' ? 'Der Anbieter meldet möglicherweise neuere Berichte. „Berichte neu laden“ prüft Emittent und Berichtsperiode im Dokument. Danach die Risiken erneut prüfen.' : 'Der Anbieter meldet möglicherweise neuere Berichte. Die Treffer müssen geprüft werden und werden noch nicht automatisch übernommen.' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'Der Anbieter führt noch nicht geladene oder geänderte Unterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : 'Ein neuer Bericht ist verfügbar. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.'}</p>
             : prospectusIncomplete
               ? <p className="m-0 text-xs text-amber-200">Neuere SEC-Veröffentlichungen konnten dem Wertpapier nicht eindeutig zugeordnet werden. Die Aktualität der geladenen Prospekte bleibt offen.</p>
             : noPeriodicReports
               ? <p className="m-0 text-xs text-amber-200">Im SEC-Verzeichnis wurden noch keine regelmäßigen Geschäftsberichte gefunden. Der geladene Prospekt ist dort verzeichnet; mögliche Änderungen am Prospekt wurden nicht automatisch geprüft.</p>
+            : periodComparisonIncomplete
+              ? <p className="m-0 text-xs text-amber-200">Der Periodenabgleich wurde durchgeführt. Es wurden keine Berichte mit neuerem Periodenende gefunden. Eine erneute Prüfung derselben Daten schließt die verbleibenden Abdeckungslücken nicht.</p>
             : publicationCheckUnverified
               ? <p className="m-0 text-xs text-amber-200">{status?.freshnessCheckSucceeded === false ? `Der letzte Abgleich ist fehlgeschlagen.${status.freshnessError ? ` ${status.freshnessError}` : ''} Eine manuelle Wiederholung ist möglich.` : 'Für diese Berichte liegt kein gültiger Abgleich vor. Bitte die Aktualität prüfen.'}</p>
           : status?.freshnessSupported === false
@@ -170,7 +184,7 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
           : null}
         <div className="text-xs text-gray-400">
           <p className="m-0">Aktualität zuletzt geprüft: {Number.isFinite(freshnessCheckedAt) ? <>{formatSyncTime(new Date(freshnessCheckedAt).toISOString())} · {status?.freshnessCheckSucceeded === false ? 'Prüfung fehlgeschlagen · ' : ''}{validity}</> : status?.freshnessSupported === false ? 'automatischer Abgleich nicht verfügbar' : 'noch nicht erfolgreich geprüft'}</p>
-          <p className="m-0">Berichte zuletzt geladen: {Number.isFinite(loadedAt) ? formatSyncTime(new Date(loadedAt).toISOString()) : 'nicht verfügbar'}</p>
+          <p className="m-0">{documents.length > 1 ? 'Ältester geladener Berichtsstand' : 'Bericht zuletzt geladen'}: {Number.isFinite(loadedAt) ? formatSyncTime(new Date(loadedAt).toISOString()) : 'nicht verfügbar'}</p>
           <p className="m-0">Risiken zuletzt geprüft: {Number.isFinite(checkedAt) ? formatSyncTime(new Date(checkedAt).toISOString()) : 'nicht verfügbar'}</p>
         </div>
         {documents.length
@@ -217,7 +231,7 @@ export function RiskReview({ risk, openSource, onRefreshRisk, refreshDisabled, c
   const explicitFinding = (line: string) => /:\s*(?:Risiko belegt|kein wesentliches Risiko belegt)\s*\(/i.test(line);
   const open = lines.filter(line => !materialFindings.includes(line) && !metrics.includes(line) && !reviewedResidual.includes(line)
     && !isStructuralFinding(line) && !explicitFinding(line)
-    && (/^Konkreter Datenblocker:/i.test(line) || /: offen\b/i.test(line) || /keine .*textstelle|nicht (?:belegt|gefunden|verfügbar)|fehlt|ungeklärt/i.test(line)));
+    && (/^Konkreter Datenblocker:|^Primärdokument konnte nicht/i.test(line) || /: offen\b/i.test(line) || /keine .*textstelle|nicht (?:belegt|gefunden|verfügbar)|fehlt|ungeklärt/i.test(line)));
   const verified = lines.filter(line => !materialFindings.includes(line) && !metrics.includes(line)
     && !reviewedResidual.includes(line) && !open.includes(line));
   const hasMaterial = risk.materialRisks.length > 0;
@@ -235,7 +249,7 @@ export function RiskReview({ risk, openSource, onRefreshRisk, refreshDisabled, c
     title: risk.decisionBlocker ? 'Konkreter Datenblocker' : 'Geprüft · offene Punkte',
   } : hasMaterial ? {
     border: 'border-amber-400/30', background: 'bg-amber-500/5', text: 'text-amber-200', icon: 'warning-sign' as const,
-    title: 'Wesentliche Risiken',
+    title: reviewedResidual.some(line => line.startsWith('Primärberichte:')) ? 'Wesentliche Risiken · Restunsicherheit' : 'Wesentliche Risiken',
   } : risk.decisionReadiness === 'reviewed-uncertainty' ? {
     border: 'border-amber-400/30', background: 'bg-amber-500/5', text: 'text-amber-200', icon: 'warning-sign' as const,
     title: 'Geprüft mit Restunsicherheit',
@@ -264,6 +278,7 @@ export function RiskReview({ risk, openSource, onRefreshRisk, refreshDisabled, c
       <p className="m-0 font-bold text-amber-200">Offene Punkte</p>
       <ul className="mb-0 mt-1.5 space-y-1 pl-4">{open.map(line => <li key={line} className="break-words">{line}</li>)}</ul>
     </div>}
+    {!notReviewed && reviewedResidual.some(line => line.startsWith('Primärberichte:')) && <p className="mx-3 mb-0 mt-2 text-xs text-amber-200">Ältere Berichte konnten nicht erneut geladen werden; ihre gespeicherten Stände wurden geprüft. Details stehen unter „Befunde anzeigen“.</p>}
     {!notReviewed && documentsChanged && <p role="status" className="mx-3 mb-0 mt-2 rounded border border-amber-400/25 bg-amber-500/5 px-2.5 py-2 text-xs text-amber-200">
       Seit der letzten inhaltlichen Risikoprüfung haben sich Primärberichte geändert. Der gespeicherte Befund bleibt sichtbar, ist aber bis zur erneuten Prüfung nicht aktuell.
     </p>}
@@ -360,11 +375,19 @@ function tradeStatus(recommendation: AssetRecommendation, incompleteRisk: boolea
 const isDeferredRiskReview = (recommendation: AssetRecommendation) =>
   recommendation.action === 'Prüfen' && !recommendation.executionBlocker && recommendation.rationale === RISK_REVIEW_DEFERRED_RATIONALE;
 
-export function AssetRecommendationStatus({ recommendation, assetName, risk }: { recommendation: AssetRecommendation; assetName: string; risk?: FundamentalRiskAssessment }) {
+function recommendationCategory(recommendation: AssetRecommendation, risk?: FundamentalRiskAssessment, freshnessBlocked = false) {
   const incompleteRisk = isDeferredRiskReview(recommendation) && !!risk && (risk.primaryDocumentsChanged === true || (risk.status === 'unknown' && risk.decisionReadiness !== 'reviewed-uncertainty'));
-  const status = tradeStatus(recommendation, incompleteRisk);
   const deferred = isDeferredRiskReview(recommendation) && !incompleteRisk;
-  const blocked = isBlockedRecommendation(recommendation) && !deferred && !isCostBlockedHold(recommendation) && !isStrategicUnblockedHold(recommendation);
+  const blocked = freshnessBlocked || (isBlockedRecommendation(recommendation) && !deferred && !isCostBlockedHold(recommendation) && !isStrategicUnblockedHold(recommendation));
+  return { blocked, deferred: deferred && !blocked, incompleteRisk };
+}
+export function AssetRecommendationStatus({ recommendation, assetName, risk, freshnessBlocked = false, reportsNeedReload = false }: { recommendation: AssetRecommendation; assetName: string; risk?: FundamentalRiskAssessment; freshnessBlocked?: boolean; reportsNeedReload?: boolean }) {
+  const { blocked, deferred, incompleteRisk } = recommendationCategory(recommendation, risk, freshnessBlocked || reportsNeedReload);
+  const status = reportsNeedReload
+    ? { title: 'Blockiert – neue oder geänderte Primärberichte', detail: 'Vor der Analyse zuerst die neuen oder geänderten Berichte laden.', color: 'text-red-400', icon: 'ban-circle' as const }
+    : freshnessBlocked
+    ? { title: 'Blockiert – Aktualität der Primärberichte offen', detail: 'Vor einer Handlungsempfehlung die Aktualität der Primärberichte prüfen. Die gespeicherte Empfehlung kann veraltet sein.', color: 'text-red-400', icon: 'ban-circle' as const }
+    : tradeStatus(recommendation, incompleteRisk);
   const label = deferred ? 'Erneut analysieren' : blocked ? 'Blockiert' : recommendation.action;
   return <Tooltip hoverOpenDelay={0} content={<span className="block max-w-xs text-xs"><strong>Handelsstatus: {status.title}</strong><br />{status.detail}</span>}>
     <span tabIndex={0} aria-label={`${label} – Handelsstatus für ${assetName}`} className={`cursor-help text-xs font-bold outline-none focus:underline ${blocked ? 'text-red-400' : recommendation.action === 'Kaufen' ? 'text-emerald-400' : recommendation.action === 'Verkaufen' ? 'text-red-400' : 'text-indigo-300'}`}>
@@ -552,6 +575,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const [hasKey, setHasKey] = useState(false);
   const [hasFilingsKey, setHasFilingsKey] = useState(false);
   const [filingsKey, setFilingsKey] = useState('');
+  const [filingsAssetId, setFilingsAssetId] = useState('');
+  const [filingsDiagnostic, setFilingsDiagnostic] = useState<import('../../../../utils/filingsDiagnostic').FilingsDiagnostic | null>(null);
   const [secureStorage, setSecureStorage] = useState(false);
   const [actionBusy, setBusy] = useState(false);
   const busy = actionBusy || progress !== null;
@@ -589,7 +614,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       } catch { if (!cancelled) setPrimaryDocumentStatus([]); }
     };
     void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 60 * 1000);
+    const timer = window.setInterval(() => { void refresh(); }, 5000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [researchAssets, result]);
   useEffect(() => {
@@ -878,12 +903,37 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             openUsage={e => openSource(e, 'https://chatgpt.com/settings/usage')} />
         </Dialog>
         <details className="min-w-0 rounded border border-white/10 p-3 text-xs text-gray-300">
-          <summary className="cursor-pointer font-semibold">FinancialFilings für kanadische Berichte {hasFilingsKey ? '· Schlüssel gespeichert' : '· nicht eingerichtet'}</summary>
-          <p>Die API-Nutzung unterliegt den Bedingungen und dem Kontingent des Anbieters. Der Schlüssel wird lokal verschlüsselt gespeichert.</p>
+          <summary className="cursor-pointer font-semibold">FinancialFilings {hasFilingsKey ? '· Schlüssel gespeichert' : '· nicht eingerichtet'}</summary>
+          <p>Der automatische Berichtsabgleich ist für kanadische Aktien verfügbar. Die API-Nutzung unterliegt den Bedingungen und dem Kontingent des Anbieters. Der Schlüssel wird lokal verschlüsselt gespeichert.</p>
           <label className="block">FinancialFilings-API-Schlüssel<input type="password" autoComplete="off" className={`${inputClass} mt-1`} value={filingsKey} onChange={event => setFilingsKey(event.target.value)} disabled={busy} /></label>
           <div className="mt-2 flex flex-wrap gap-2">
             <Button small disabled={busy || !secureStorage || !filingsKey.trim()} onClick={() => void run(async () => { if (!window.API.savePortfolioFilingsKey) throw new Error('Bitte FinPal neu starten.'); await window.API.savePortfolioFilingsKey(filingsKey); setFilingsKey(''); await refreshStatus(); if (window.API.getPortfolioPrimaryDocumentStatus) setPrimaryDocumentStatus(await window.API.getPortfolioPrimaryDocumentStatus(JSON.parse(researchAssets))); })}>Schlüssel speichern</Button>
             {hasFilingsKey && <Button small disabled={busy} onClick={() => void run(async () => { await window.API.forgetPortfolioFilingsKey?.(); setFilingsKey(''); await refreshStatus(); if (window.API.getPortfolioPrimaryDocumentStatus) setPrimaryDocumentStatus(await window.API.getPortfolioPrimaryDocumentStatus(JSON.parse(researchAssets))); })}>Schlüssel entfernen</Button>}
+          </div>
+          <div className="mt-3 min-w-0 border-t border-white/10 pt-3">
+            <label className="block">Berichtsmetadaten für eine Aktie prüfen
+              <select className={`${inputClass} mt-1 w-full`} value={filingsAssetId} disabled={busy} onChange={event => { setFilingsAssetId(event.target.value); setFilingsDiagnostic(null); }}>
+                <option value="">Aktie auswählen</option>
+                {positions.filter(asset => asset.type === 'Stock' && asset.isin).map(asset => <option key={asset.id} value={asset.id}>{asset.name} · {asset.isin}</option>)}
+              </select>
+            </label>
+            <p>Einmalige Abfrage der ersten 100 Jahres- und Zwischenberichte; dafür können API-Credits anfallen.</p>
+            <Button small disabled={busy || !hasFilingsKey || !filingsAssetId} onClick={() => void run(async () => {
+              setFilingsDiagnostic(null);
+              const asset = positions.find(item => String(item.id) === filingsAssetId);
+              if (!asset || !window.API.inspectPortfolioFilings) throw new Error('Bitte FinPal neu starten.');
+              setFilingsDiagnostic(await window.API.inspectPortfolioFilings(asset.isin));
+            })}>Metadaten abfragen</Button>
+            {filingsDiagnostic && <div className="mt-2 min-w-0 space-y-2" aria-label="FinancialFilings-Metadaten">
+              <p>ISIN: {filingsDiagnostic.isin} · {filingsDiagnostic.reports.length} Treffer angezeigt{filingsDiagnostic.count !== null ? ` von ${filingsDiagnostic.count}` : ''}{filingsDiagnostic.more ? ' · weitere Treffer nicht abgerufen' : ''}. Die Ergebnisse sind keine bestätigte vollständige Berichtsabdeckung.</p>
+              <p>Geladene Primärberichte: {(primaryDocumentStatus.find(status => String(status.assetId) === filingsAssetId)?.sources ?? []).map(source => source.title).join(', ') || 'keine bekannt'}</p>
+              {filingsDiagnostic.reports.map((report, index) => <div key={index} className="min-w-0 border-t border-white/10 pt-2 break-all">
+                <p className="m-0 font-semibold">{report.title || 'Titel fehlt'}</p>
+                <p className="m-0">Art: {report.type || 'fehlt'} · Geschäftsjahr: {report.fiscalYear || 'fehlt'} · Geschäftsperiode: {report.fiscalPeriod || 'fehlt'} · Periodenende: {report.periodEnd || 'fehlt'} · veröffentlicht: {report.released || 'fehlt'} · {report.identity}</p>
+                <p className="m-0">Dokument: {report.url || 'fehlt'}</p>
+                <p className="m-0">Originalquelle: {report.sourceUrl || 'fehlt'} · {((primaryDocumentStatus.find(status => String(status.assetId) === filingsAssetId)?.sources ?? []).some(source => source.url === report.url || source.url === report.sourceUrl)) ? 'Adresse eines geladenen Berichts stimmt überein' : 'Zuordnung zu geladenem Bericht anhand der Adresse nicht bestätigt'}</p>
+              </div>)}
+            </div>}
           </div>
         </details>
         <div className="analysis-fields" data-testid="analysis-profile-fields">
@@ -982,7 +1032,16 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             <AnalysisMessages warnings={fundingCheck.warnings} />
           </section>}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {heldRecommendations.slice().sort(compareRecommendations).map(rec => {
+            {heldRecommendations.slice().sort((a, b) => {
+              const rank = (rec: AssetRecommendation) => {
+                const risk = result.fundamentalRisks?.find(item => item.key === String(rec.assetId));
+                const status = primaryDocumentStatus.find(item => item.assetId === rec.assetId);
+                const excerptNeedsRefresh = assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031') && risk?.primaryExcerptVersion !== 5;
+                const category = recommendationCategory(rec, risk, status?.newerReportAvailable === true || primaryFreshnessNeedsCheck(status, risk, now, excerptNeedsRefresh));
+                return category.blocked ? 0 : category.deferred ? 1 : 2;
+              };
+              return rank(a) - rank(b) || actionOrder[a.action] - actionOrder[b.action];
+            }).map(rec => {
               const asset = assets.find(a => a.ID === rec.assetId);
               const assetName = asset?.name || `Asset ${rec.assetId}`;
               const position = positions.find(item => item.id === rec.assetId);
@@ -1005,17 +1064,21 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 key: String(rec.assetId), status: 'unknown' as const, materialRisks: [],
                 rationale: 'Keine gespeicherte Risikoprüfung verfügbar.', sources: [],
               };
+              const documentStatus = primaryDocumentStatus.find(item => item.assetId === rec.assetId);
+              const excerptNeedsRefresh = assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031') && risk.primaryExcerptVersion !== 5;
+              const freshnessBlocked = primaryFreshnessNeedsCheck(documentStatus, risk, now, excerptNeedsRefresh);
+              const reportsNeedReload = documentStatus?.newerReportAvailable === true;
               // Local reports written by earlier versions stored the research disclaimer as an asset risk.
               const researchNotice = result.mode === 'local' && rec.risk === 'Online-Suchtreffer wurden ohne semantische Auswertung gesammelt. Unternehmensmeldungen, Fondsunterlagen, Steuern und Spreads müssen vor einer Handlung inhaltlich geprüft werden.' ? rec.risk : null;
               return <article key={rec.assetId} className="min-w-0 rounded-lg border border-white/10 p-4">
               <div className="flex justify-between items-start gap-3"><span className="font-bold text-sm text-white">{assetName}</span>
-                {savedRecommendation ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} />
+                {savedRecommendation || freshnessBlocked || reportsNeedReload ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} freshnessBlocked={freshnessBlocked} reportsNeedReload={reportsNeedReload} />
                   : <span className="text-xs font-semibold text-amber-200">Noch nicht analysiert</span>}
               </div>
               <section aria-label={`${result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'} für ${assetName}`} className="mt-3 min-w-0 rounded border border-indigo-400/20 bg-indigo-500/5 p-3">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <p className="m-0 text-xs font-bold text-indigo-200">{result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'}</p>
-                  <Button small disabled={busy || !position || !savedRecommendation} onClick={() => analyze(rec.assetId)} aria-label={`Asset ${rec.assetId} neu analysieren`}>Neu analysieren</Button>
+                  <Button small disabled={busy || !position || !savedRecommendation || reportsNeedReload} onClick={() => analyze(rec.assetId)} aria-label={`Asset ${rec.assetId} neu analysieren`}>Neu analysieren</Button>
                 </div>
                 <p className="mb-0 mt-1 whitespace-pre-wrap break-words text-sm text-gray-200">{rec.rationale}</p>
                 {!!recommendationSources.length && <details className="group mt-2 min-w-0">
@@ -1089,23 +1152,22 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 {!refreshingResearch && researchErrors[rec.assetId] && <p role="alert" className="mb-0 mt-2 break-words text-xs text-red-300">{researchErrors[rec.assetId]}</p>}
               </section>
               <RiskReview risk={risk} notReviewed={notReviewed} openSource={openSource}
-                primaryDocumentsStep={<PrimaryDocumentsIndicator risk={risk} now={now} status={primaryDocumentStatus.find(item => item.assetId === rec.assetId)} openSource={openSource} onReload={() => refreshRisk(rec.assetId, true)} onCheck={() => checkPrimaryFreshness(rec.assetId)} checking={checkingPrimaryAsset === rec.assetId}
+                primaryDocumentsStep={<PrimaryDocumentsIndicator risk={risk} now={now} status={documentStatus} openSource={openSource} onReload={() => refreshRisk(rec.assetId, true)} onCheck={() => checkPrimaryFreshness(rec.assetId)} checking={checkingPrimaryAsset === rec.assetId}
                   disabled={busy || !positions.some(position => position.id === rec.assetId)}
                   loading={assetProgress?.refreshingRisk === true && progress?.activeRiskStep === 'documents'
                     && progress?.documentsRefreshForced === true}
                   forceReload={progress?.documentsRefreshForced === true}
-                  excerptNeedsRefresh={assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031')
-                    && risk.primaryExcerptVersion !== 5} />}
+                  excerptNeedsRefresh={excerptNeedsRefresh} />}
                 checkStatus={assetProgress?.refreshingRisk ? assetProgress.message : undefined}
                 reviewPending={assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031')
                   && /operating-margin: Keine periodisierte Zahl/i.test(risk.rationale)}
                 onRefreshRisk={() => refreshRisk(rec.assetId)}
-                refreshDisabled={busy || !positions.some(position => position.id === rec.assetId)} />
+                refreshDisabled={busy || reportsNeedReload || !positions.some(position => position.id === rec.assetId)} />
               {assetProgress?.refreshingForecast
                 ? <section aria-label={`Prognose und Zielgewichtung ${assetName}`} data-testid={`asset-forecast-loading-${rec.assetId}`} className="my-3 flex items-center gap-2 rounded border border-sky-400/25 bg-sky-500/10 p-3 text-xs text-sky-200"><Spinner size={14} /> {assetProgress.message}</section>
                 : <AssetOptimizationDetails plan={result.allocationPlan} allocationKey={String(rec.assetId)} assetType={assets.find(asset => asset.ID === rec.assetId)?.type}
                   onOpenSource={openSource} onRefreshForecast={() => refreshForecast(rec.assetId)}
-                  refreshDisabled={busy || !positions.some(position => position.id === rec.assetId)} />}
+                  refreshDisabled={busy || reportsNeedReload || !positions.some(position => position.id === rec.assetId)} />}
               {executions[rec.assetId]?.status !== 'open' && executions[rec.assetId] && <p
                 className="text-xs font-bold text-emerald-400" data-testid={`recommendation-execution-${rec.assetId}`}>
                 {executions[rec.assetId].status === 'done' ? 'Done' : 'Teilweise umgesetzt'} · {euros(executions[rec.assetId].amountEUR)} erfasst

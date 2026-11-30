@@ -296,6 +296,7 @@ ipcMain.handle('portfolio-ai:save-key', (_event, key: string) => { portfolioAnal
 ipcMain.handle('portfolio-ai:forget-key', () => { portfolioAnalysis.forgetKey(); return true; });
 ipcMain.handle('portfolio-ai:save-filings-key', (_event, key: string) => { portfolioAnalysis.saveFilingsKey(key); return true; });
 ipcMain.handle('portfolio-ai:forget-filings-key', () => { portfolioAnalysis.forgetFilingsKey(); return true; });
+ipcMain.handle('portfolio-ai:inspect-filings', (_event, isin: string) => portfolioAnalysis.inspectFilings(isin));
 ipcMain.handle('portfolio-ai:chatgpt-sign-in', (_event, clientId?: string) => chatGptAuth.signIn(clientId));
 ipcMain.handle('portfolio-ai:chatgpt-cancel', () => { chatGptAuth.cancelSignIn(); return true; });
 ipcMain.handle('portfolio-ai:chatgpt-sign-out', () => chatGptAuth.signOut());

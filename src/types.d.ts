@@ -47,6 +47,7 @@ declare global {
       forgetPortfolioAIKey?():Promise<boolean>,
       savePortfolioFilingsKey?(key:string):Promise<boolean>,
       forgetPortfolioFilingsKey?():Promise<boolean>,
+      inspectPortfolioFilings?(isin:string):Promise<import('./app/utils/filingsDiagnostic').FilingsDiagnostic>,
       signInPortfolioChatGpt?(clientId?:string):Promise<import('./app/utils/chatGptAuth').ChatGptStatus>,
       cancelPortfolioChatGptSignIn?():Promise<boolean>,
       signOutPortfolioChatGpt?():Promise<{revoked:boolean}>,

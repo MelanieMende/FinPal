@@ -32,6 +32,21 @@ import type { RootState } from '../store';
 import CashRoute from './routes/CashRoute/CashRoute';
 import RealEstateRoute from './routes/RealEstateRoute/RealEstateRoute';
 import MarketPriceRefresh from '../components/MarketPriceRefresh/MarketPriceRefresh';
+import type { ResearchAsset } from '../utils/portfolioAnalysis';
+
+async function checkStartupPrimaryDocuments(assets: ResearchAsset[]) {
+	if (!window.API.getPortfolioPrimaryDocumentStatus || !window.API.checkPortfolioPrimaryDocumentFreshness) return;
+	for (let offset = 0; offset < assets.length; offset += 100) {
+		const batch = assets.slice(offset, offset + 100);
+		const statuses = await window.API.getPortfolioPrimaryDocumentStatus(batch);
+		for (const asset of batch) {
+			const status = statuses.find(item => item.assetId === asset.id);
+			if (!status?.sources.length || !status.freshnessSupported || !status.freshnessDue) continue;
+			try { await window.API.checkPortfolioPrimaryDocumentFreshness(asset); }
+			catch (error) { console.error('Primärberichte beim Start konnten nicht geprüft werden:', asset.name, error); }
+		}
+	}
+}
 
 export default function RootRoute() {
 
@@ -65,6 +80,9 @@ export default function RootRoute() {
 						isin: asset.isin || '', symbol: asset.symbol || '', type: asset.type || 'Stock' }));
 					if (window.API.refreshStartupResearch && researchAssets.length) {
 						void window.API.refreshStartupResearch(researchAssets).catch(error => console.error('Online-Recherche beim Start fehlgeschlagen:', error));
+					}
+					if (researchAssets.length) {
+						void checkStartupPrimaryDocuments(researchAssets).catch(error => console.error('Primärberichtstatus beim Start konnte nicht geladen werden:', error));
 					}
 					await dispatch(transactionsReducer.loadTransactions());
 					await dispatch(cashReducer.loadCash());

@@ -618,10 +618,11 @@ it('reuses a persisted primary-document risk review without another AI risk requ
     if (body.tools) return new Response(JSON.stringify(research));
     return structuredResponse(body.text?.format?.name === 'primary_risk_assessment' ? riskAnswer : report);
   });
-  const first = new PortfolioAnalysisService(dir, mockedFetch as unknown as typeof fetch, undefined, undefined, undefined, onlineProvider);
+  const marketForecastProvider = jest.fn().mockResolvedValue(returnForecastFixture('1'));
+  const first = new PortfolioAnalysisService(dir, mockedFetch as unknown as typeof fetch, undefined, marketForecastProvider, undefined, onlineProvider);
   first.saveKey('sk-testOnlyNotARealKey');
   await first.analyze(stockRequest);
-  const second = new PortfolioAnalysisService(dir, mockedFetch as unknown as typeof fetch, undefined, undefined, undefined, onlineProvider);
+  const second = new PortfolioAnalysisService(dir, mockedFetch as unknown as typeof fetch, undefined, marketForecastProvider, undefined, onlineProvider);
   expect((await second.getPrimaryDocumentStatus(stockRequest.positions))[0]).toMatchObject({ assetId: 1, needsRefresh: false,
     loadedAt: expect.any(String) });
   expect((await second.getPrimaryDocumentStatus([{ ...stockRequest.positions[0], isin: 'US0000000000' }]))[0].needsRefresh).toBe(true);
@@ -633,6 +634,8 @@ it('reuses a persisted primary-document risk review without another AI risk requ
   expect(onlineProvider).toHaveBeenCalledTimes(1);
   expect(progress.mock.calls.some(([value]) => value.stage === 'risk-review' && value.reusedRiskAssetIds?.includes(1))).toBe(true);
   expect(progress.mock.calls.some(([value]) => value.activeRiskStep === 'reuse')).toBe(true);
+  expect(marketForecastProvider).toHaveBeenCalledTimes(2);
+  expect(marketForecastProvider).toHaveBeenLastCalledWith(stockRequest.positions[0], { forceRefresh: false });
   expect(second.getLastResult()?.report.fundamentalRisks?.[0].status).toBe('unknown');
   const documentCalls = mockedFetch.mock.calls.filter(([url]) => url.includes('/Archives/')).length;
   const refreshed = await second.refreshPrimaryRisk(stockRequest.positions[0]);

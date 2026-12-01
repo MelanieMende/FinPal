@@ -34,7 +34,7 @@ const stageLabels: Record<PortfolioAnalysisProgress['stage'], string> = {
   preparing: 'KI-Verbindung wird vorbereitet',
   research: 'Online-Recherche wird ausgeführt',
   'ai-research': 'KI recherchiert fehlende Quellen im Web',
-  'risk-review': 'Primärberichte und Unternehmensrisiken werden geprüft',
+  'risk-review': 'Gespeicherte Berichte und Risikobefunde werden abgeglichen',
   analysis: 'Portfolio und Empfehlungen werden analysiert',
   retrying: 'Unterbrochene KI-Anfrage wird einmal erneut versucht',
   correcting: 'Empfehlungen werden korrigiert und erneut geprüft',

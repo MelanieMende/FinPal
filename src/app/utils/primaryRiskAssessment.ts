@@ -5,7 +5,7 @@ import type { AnalysisPosition, AnalysisSource } from './portfolioAnalysis';
 import { eltifProductTerms } from './eltifProductTerms';
 import type { FundamentalRiskAssessment } from './robustForecastModel';
 import type { RiskDocument, RiskDocumentSet } from './primaryRiskResearch';
-import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
+import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, managementLiquidityOutlook, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
 import { bitcoinMiCarSource, bitcoinMiningPoolSource, germanPrivateCryptoTaxSources, isBitcoinResearchPosition } from './portfolioResearch';
 import { currentBitcoinProductDocumentsReview, type InvestorContext } from './investorFacts';
 
@@ -124,7 +124,7 @@ function qualifyCachedReportFailures(position: AnalysisPosition, record: Primary
     && record.checks.length === requiredChecks.length && record.checks.every(check => check.finding !== 'unknown' && check.documentIndex !== null
       && validQuote(check.quote, documents[check.documentIndex]));
   const completeMetrics = riskMetricsForPosition(position).every(name => record.metrics.some(metric => metric.name === name
-    && Number.isInteger(metric.documentIndex) && validQuote(metric.quote, documents[metric.documentIndex]) && quoteContainsValue(metric.quote, metric.value)));
+    && Number.isInteger(metric.documentIndex) && validQuote(metric.quote, documents[metric.documentIndex]) && quoteSupportsMetric(metric)));
   const failedDocuments = failedUrls.map(url => documents.find(document => document.source.url === url));
   const newer = documents.some(document => !failedUrls.includes(document.source.url) && !!document.period
     && Number.isFinite(Date.parse(document.period)) && Number.isFinite(document.freshnessCheckedAt)
@@ -185,6 +185,15 @@ function quoteContainsValue(quote: string, value: number): boolean {
   });
 }
 
+function quoteSupportsMetric(metric: RiskMetric): boolean {
+  const loss = metric.name === 'net-income'
+    ? /\bnet loss(?: attributable to .{1,125}?)?\s+(?:was|of|amounted to)\s+(?:[A-Z]{3}\s*|[$€£]\s*)?([\d,.]+)\s*(?:million|billion|thousand)\b/i
+    : metric.name === 'operating-margin' && /\boperating loss margin\s+(?:was|of)\s+([\d,.]+)\s*(?:%|percent\b)/i;
+  const magnitude = loss && loss.exec(metric.quote.replace(/\s+/g, ' '))?.[1];
+  if (magnitude) return metric.value < 0 && quoteContainsValue(magnitude, -metric.value);
+  return quoteContainsValue(metric.quote, metric.value);
+}
+
 /** Extract only unambiguous, dated narrative evidence; never infer debt from trade payables. */
 function enrichStockDocumentEvidence(position: AnalysisPosition, record: PrimaryRiskRecord, documents: RiskDocument[]): PrimaryRiskRecord {
   if (position.type !== 'Stock') return record;
@@ -195,6 +204,23 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
   let metrics = record.metrics;
   let gaps = record.gaps;
   let notes = record.documentNotes ?? [];
+  const continuity = checks.find(check => check.flag === 'going-concern' && check.finding === 'unknown');
+  if (continuity && record.decisionBlocker?.flag !== 'going-concern'
+    && !documents.some(doc => riskEvidenceTerms['going-concern'].test(doc.excerpt))) {
+    const outlooks = documents.flatMap((doc, documentIndex) => {
+      if (!doc.period || !/^\d{4}-\d{2}-\d{2}$/.test(doc.period)) return [];
+      const quote = managementLiquidityOutlook.exec(doc.excerpt)?.[0];
+      return validQuote(quote, doc) && !/\b(?:may not|not be|cannot|insufficient|inadequate)\b/i.test(quote)
+        ? [{ documentIndex, quote, period: doc.period }] : [];
+    }).sort((a, b) => b.period.localeCompare(a.period));
+    const outlook = outlooks[0];
+    if (outlook && (!continuity.reviewedResidual || continuity.quote !== outlook.quote || continuity.documentIndex !== outlook.documentIndex)) {
+      const reason = 'Der Bericht zum ' + outlook.period + ' enthält einen Liquiditätsausblick des Managements für mindestens zwölf Monate. Eine ausdrückliche Fortführungsbeurteilung bleibt offen.';
+      checks = checks.map(check => check === continuity
+        ? { ...check, documentIndex: outlook.documentIndex, quote: outlook.quote, reason, reviewedResidual: true } : check);
+      gaps = gaps.map(gap => gap.startsWith('going-concern:') ? 'going-concern: ' + reason : gap);
+    }
+  }
   const lowMargin = checks.find(check => check.flag === 'low-margin' && check.finding === 'unknown');
   const regulatory = checks.find(check => check.flag === 'regulatory' && check.finding === 'unknown');
   if (regulatory && /(?:kein|nicht).{0,90}(?:konkret|aktuell|schadensereignis)|(?:konkret|aktuell|schadensereignis).{0,90}nicht belegt/i.test(regulatory.reason)) {
@@ -848,7 +874,7 @@ function qualifyMcdRegulatoryRisk(position: AnalysisPosition, check: RiskCheck, 
 }
 export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet): string {
   return createHash('sha256').update(JSON.stringify({ policy: RISK_POLICY, isin: riskInstrumentId(position),
-    type: position.type, decisionBlockerVersion: 1, ...(position.type === 'Stock' ? { stockEvidenceVersion: 4 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
+    type: position.type, decisionBlockerVersion: 1, ...(position.type === 'Stock' ? { stockEvidenceVersion: 5 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
     ...(position.isin.trim().toUpperCase() === 'DE0008430026' ? { munichReviewVersion: 4 } : {}),
     ...(position.isin.trim().toUpperCase() === 'US84615Q1031' ? { spaceXReviewVersion: 4 } : {}),
     ...(position.type === 'Crypto' ? { cryptoReviewVersion: 1 } : {}),
@@ -926,7 +952,7 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
       || typeof item.unit !== 'string' || typeof item.period !== 'string' || !item.period.trim()
       || !Number.isInteger(item.documentIndex)
       || (!validQuote(item.quote, set.documents[item.documentIndex]) && !marginEvidence)
-      || (!quoteContainsValue(item.quote, item.value) && !marginEvidence)) return [];
+      || (!quoteSupportsMetric(item) && !marginEvidence)) return [];
     return [{ name: item.name.trim().slice(0, 100), value: item.value, unit: item.unit.trim().slice(0, 120),
       period: item.period.trim().slice(0, 80), documentIndex: item.documentIndex, quote: item.quote.trim() }];
   }).slice(0, 20) : [];
@@ -941,6 +967,21 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
     const maturities = mcdDebtMaturities(position, set.documents) ?? mondelezCurrentDebt(position, set.documents)
       ?? novoCurrentBorrowings(position, set.documents);
     if (maturities) metrics.push(maturities);
+    if (position.type === 'Stock' && !maturities) {
+      const reports = set.documents.map((document, documentIndex) => ({ document, documentIndex }))
+        .sort((a, b) => (b.document.period ?? '').localeCompare(a.document.period ?? ''));
+      for (const { document, documentIndex } of reports) {
+        if (!document.period || !/^\d{4}-\d{2}-\d{2}$/.test(document.period)) continue;
+        const table = /(?:future|scheduled) principal repayments?\s+(?:on|of)\s+(?:the\s+)?(?:long.term\s+)?(?:borrowings|debt|loans)\s+(?:are\s+)?as follows\s*\(([A-Z]{3}) in (thousands|millions|billions)\)\s*:\s*Year ending December 31,?\s+[A-Z]{3}\s+Year ended December 31\s+((?:20\d{2}\s+[\d,]+\s+)+)/i.exec(document.excerpt);
+        if (!table || !validQuote(table[0].trim(), document)) continue;
+        for (const row of table[3].matchAll(/\b(20\d{2})\s+(\d{1,3}(?:,\d{3})+|\d+)\b/g)) {
+          if (row[1] <= document.period.slice(0, 4)) continue;
+          metrics.push({ name: 'debt-maturities', value: Number(row[2].replace(/,/g, '')), unit: table[1] + ' ' + table[2],
+            period: 'Fällig ' + row[1] + ' (Stand ' + document.period + ')', documentIndex, quote: table[0].trim() });
+        }
+        if (metrics.some(metric => metric.name === 'debt-maturities')) break;
+      }
+    }
   }
   for (const name of riskMetricsForPosition(position)) {
     if (!metrics.some(metric => metric.name === name)) gaps.push(`${name}: Keine periodisierte Zahl mit überprüfbarer Textstelle.`);
@@ -1101,11 +1142,12 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     && check.finding === 'unknown' && record.sources.some(source => source.url === bitcoinMiningPoolSource.url)
     && /Mining pool shares.*7 Tage/i.test(check.reason) && /Hashing-Kontrolle bleibt offen/i.test(check.reason);
   const reviewedDebtResidual = (record.documentNotes ?? []).some(note => note.kind === 'payables-maturity');
+  const reviewedStockChecks = new Set(record.checks.filter(check => ['regulatory', 'going-concern'].includes(check.flag)
+    && check.finding === 'unknown' && check.reviewedResidual && check.documentIndex !== null).map(check => check.flag));
   const reviewedStockResidual = record.status === 'unknown' && record.sources.length > 0
-    && record.checks.every(check => check.finding !== 'unknown' || check.notApplicable || (check.flag === 'regulatory' && check.reviewedResidual))
-    && record.gaps.length > 0 && record.gaps.every(gap => gap.startsWith('regulatory:')
-      ? record.checks.some(check => check.flag === 'regulatory' && check.finding === 'unknown' && check.reviewedResidual && check.documentIndex !== null)
-      : gap.startsWith('debt-maturities:') && reviewedDebtResidual);
+    && record.checks.every(check => check.finding !== 'unknown' || check.notApplicable || reviewedStockChecks.has(check.flag))
+    && record.gaps.length > 0 && record.gaps.every(gap => reviewedStockChecks.has(gap.split(':', 1)[0] as RiskCheckName)
+      || (gap.startsWith('debt-maturities:') && reviewedDebtResidual));
   const details = record.sources.length ? record.checks.map(check => {
     const reason = check.flag === 'currency' && isReviewedApolloField(check) && productTerms?.currencyHedged === false
       ? `Die ${productTerms.shareClassCurrency}-Anteilsklasse ${productTerms.shareClass} ist nicht währungsgesichert. Die aktuelle Währungsverteilung der Anlagen und der Umfang möglicher Absicherungen auf Teilfondsebene sind offen.`

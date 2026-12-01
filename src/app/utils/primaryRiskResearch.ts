@@ -6,6 +6,7 @@ import { bitcoinMiCarSource, bitcoinMiningPoolSource, bitcoinPrimarySources, ger
   isBitcoinResearchPosition, knownResearchSources } from './portfolioResearch';
 import { TradeRepublicContractDocumentStore } from './tradeRepublicContractDocuments';
 import { TradeRepublicSessionRequiredError } from './tradeRepublicSession';
+import { managementLiquidityOutlook } from './assetRiskPolicy';
 
 export interface RiskDocument {
   source: AnalysisSource;
@@ -180,7 +181,7 @@ const TREASURY_OFFERING_2020 = 'https://www.treasurydirect.gov/instit/annceresul
 const APOLLO_ELTIF_ISIN = 'LU3170240538';
 const APOLLO_ELTIF_KID_ARCHIVE = 'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf';
 const APOLLO_ELTIF_PAGE = 'https://www.apollo.com/agpm-eltif';
-const stockExcerptVersion = (isin: string) => 4 + (isin === 'DE0008430026' ? 4
+const stockExcerptVersion = (isin: string) => 6 + (isin === 'DE0008430026' ? 4
   : isin === 'DE0008232125' ? 4
   : ['US5801351017', 'DK0062498333', 'US6701002056', 'DE0007030009', 'US6092071058'].includes(isin) ? 3
     : isin === 'US84615Q1031' ? 5 : 2);
@@ -248,6 +249,7 @@ const PRODUCT_HOSTS = ['ishares.com', 'blackrock.com', 'vanguard.co.uk', 'vangua
   'apollo.com', 'treasurydirect.gov'];
 const officialProductHost = (host: string) => PRODUCT_HOSTS.some(domain => host === domain || host.endsWith(`.${domain}`));
 const keywordGroups = [
+  managementLiquidityOutlook,
   /\b(?:issued|placed|issuance of)\b[\s\S]{0,100}?\b(?:bonds?|notes?)\b[\s\S]{0,180}?\b(?:maturing|matures?|maturity|due)\b[\s\S]{0,60}?\b20\d{2}\b/ig,
   /we believe[^.]{0,500}?(?:cash|liquidity|financial resources)[^.]{0,500}?(?:sufficient|adequate)[^.]{0,350}?(?:12|twelve)\s+months[^.]*\./ig,
   /principal amount of\s+(?:approximately\s+)?\$\s*[\d,.]+\s+(?:million|billion)\s*,?\s*maturing\s+in\s+[A-Za-z]+\s+20\d{2}/ig,
@@ -257,6 +259,8 @@ const keywordGroups = [
   /contractual obligations as of\s+[A-Za-z]+\s+\d{1,2},?\s+20\d{2}/ig,
   /(?:aggregate contractual obligations|(?:purchase|payment) commitments)[\s\S]{0,200}?(?:due|paid|payable)[\s\S]{0,120}?(?:12|twelve)\s+months/ig,
   /subject to[^.]{0,200}?(?:laws|regulations)[^.]{0,250}\./ig,
+  /(?:future|scheduled) principal repayments?\s+(?:on|of)\s+(?:the\s+)?(?:long.term\s+)?(?:borrowings|debt|loans)/ig,
+  /detained shipments|withhold release order|anti.dumping and countervailing duties/ig,
   /Borrowings, current/ig,
   /Novo Nordisk believes its financial resources are sufficient to meet its requirements for at least the next 12 months/ig,
   /Aggregate maturities for 2025 debt balances/ig,
@@ -264,7 +268,7 @@ const keywordGroups = [
   /There were no material changes to the disclosure made in the Company's Annual Report/ig,
   /opportunities and risk report|net profit\/loss attributable to shareholders|liquid funds/ig,
   /ultimate outcome of these legal proceedings and regulatory and governmental matters/ig,
-  /operating income margin|operating margin|EBIT margin/ig,
+  /operating (?:income |loss )?margin|EBIT margin/ig,
   /net (?:income|loss|earnings)(?: attributable to [^\n.]{1,80})?|net profit\/loss/ig,
   /operating (?:income|loss)|gross (?:profit|margin)/ig,
   /cash and cash equivalents|restricted cash|liquidity|current liabilities/ig,
@@ -448,7 +452,7 @@ export function riskExcerpt(html: string, type: AnalysisPosition['type'] = 'Stoc
   onDiagnostic?.('html-tags-removed', { remainingChars: withoutTags.length });
   const decoded = decodeEntities(withoutTags);
   onDiagnostic?.('html-entities-decoded', { remainingChars: decoded.length });
-  const plain = decoded.replace(/[ \t\r]+/g, ' ').replace(/\n\s*\n/g, '\n').trim();
+  const plain = decoded.replace(/\u200B/g, '').replace(/[ \t\r]+/g, ' ').replace(/\n\s*\n/g, '\n').trim();
   onDiagnostic?.('html-normalized', { textChars: plain.length });
   const found: string[] = [];
   const qdve = type === 'ETF' && isin === 'IE00B3WJKG14';
@@ -579,7 +583,8 @@ function secProspectuses(cik: string, value: SecSubmission): { url: string; titl
     return [{ url: `https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${accession}/${document}`, title: `SEC ${form} Prospekt`, period: null as null }];
   }).sort((a, b) => Number(!a.title.includes('FWP')) - Number(!b.title.includes('FWP'))).slice(0, 8);
 }
-function secUrls(cik: string, value: SecSubmission): { url: string; title: string; period: string | null }[] {
+type SecReport = { url: string; title: string; period: string | null };
+function secUrls(cik: string, value: SecSubmission): SecReport[] {
   const recent = value.filings?.recent;
   if (!recent?.form || !recent.accessionNumber || !recent.primaryDocument) return [];
   const selected: { url: string; title: string; period: string | null }[] = [];
@@ -1017,7 +1022,7 @@ export class PrimaryRiskResearch {
         });
         if (!response.ok) throw new Error('Das SEC-Einreichungsverzeichnis konnte nicht geprüft werden.');
         const submission = await response.json() as SecSubmission;
-        const filings = secUrls(cik, submission);
+        const filings = await this.secFinancialReports(cik, submission);
         const known = new Set(sources.map(source => source.url));
         const identity = this.cikCache.get(isin);
         const prospectus = identity?.prospectus;
@@ -1026,11 +1031,11 @@ export class PrimaryRiskResearch {
         if (prospectus && anchor) {
           if (!/^[A-Z0-9]{12}$/.test(isin)) throw new Error('Die ISIN ist für den Prospektabgleich ungültig.');
           const recent = submission.filings?.recent;
-          const savedIndexes = recent?.primaryDocument?.flatMap((document, index) => {
-            const accession = recent.accessionNumber?.[index]?.replace(/-/g, '');
-            if (!/^\d{18}$/.test(accession ?? '') || !/^[A-Za-z0-9._-]+\.html?$/i.test(document)) return [];
-            const url = `https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${accession}/${document}`;
-            return known.has(url) ? [index] : [];
+          const savedIndexes = recent?.accessionNumber?.flatMap((number, index) => {
+            const accession = number.replace(/-/g, '');
+            if (!/^\d{18}$/.test(accession)) return [];
+            const directory = 'https://www.sec.gov/Archives/edgar/data/' + Number(cik) + '/' + accession + '/';
+            return sources.some(source => source.url.startsWith(directory)) ? [index] : [];
           }) ?? [];
           if (!savedIndexes.length) throw new Error('Die geladenen SEC-Berichte konnten im aktuellen Verzeichnis nicht datiert werden.');
           const latestIndex = Math.min(...savedIndexes);
@@ -1055,7 +1060,8 @@ export class PrimaryRiskResearch {
           }
           if (pending && identity) identity.newerProspectus = { url: pending.url, title: pending.title };
           const regularNewer = filings.some(filing => {
-            const index = recent?.primaryDocument?.findIndex((document, i) => filing.url.endsWith(`/${recent.accessionNumber?.[i]?.replace(/-/g, '')}/${document}`)) ?? -1;
+            const accession = new URL(filing.url).pathname.split('/')[5];
+            const index = recent?.accessionNumber?.findIndex(number => number.replace(/-/g, '') === accession) ?? -1;
             return index >= 0 && index < latestIndex && !known.has(filing.url);
           });
           newerReportAvailable = !!pending || regularNewer;
@@ -1115,6 +1121,40 @@ export class PrimaryRiskResearch {
     }
     const loadedPeriod = sources.map(source => lufthansaReportPeriod(source.url)).filter((period): period is string => !!period).sort().slice(-1)[0];
     return { newerReportAvailable: !loadedPeriod || !!latestPeriod && latestPeriod > loadedPeriod, verified: true };
+  }
+  private async secFinancialReports(cik: string, submission: SecSubmission, signal?: AbortSignal,
+    unavailable?: SecReport[]): Promise<SecReport[]> {
+    const reports = await Promise.all(secUrls(cik, submission).map(async filing => {
+      if (!/^SEC 6-K(?: |$)/.test(filing.title) || filing.title.startsWith('SEC 6-K financial report ')) return filing;
+      try {
+        const response = await this.requestFetch(filing.url, {
+          headers: { 'User-Agent': 'FinPal Desktop/1.0 (portfolio research)' },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+        });
+        if (!response.ok || (response.url && response.url !== filing.url)) throw new Error('SEC 6-K unavailable');
+        const html = (await readResponseBuffer(response, MAX_BYTES)).toString('utf8');
+        const text = prospectusText(html);
+        if (/\b(?:BALANCE SHEETS?|STATEMENTS OF FINANCIAL POSITION)\b/.test(text)
+          && /\b(?:STATEMENTS? OF (?:OPERATIONS|INCOME|CASH FLOWS)|INCOME STATEMENTS?)\b/.test(text))
+          return { ...filing, title: filing.title.replace('SEC 6-K', 'SEC 6-K financial report') };
+        const folder = new URL('.', filing.url).href;
+        for (const link of html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+          const label = prospectusText(decodeEntities(link[2]));
+          if (!/\b(?:FINANCIAL RESULTS|EARNINGS RELEASE|FINANCIAL STATEMENTS)\b/.test(label)
+            || /\b(?:SCHEDULES?|PLANS? TO|WILL (?:REPORT|RELEASE|ANNOUNCE)|TO (?:REPORT|RELEASE|ANNOUNCE)|RELEASE DATE|CONFERENCE CALL)\b/.test(label)) continue;
+          const url = new URL(decodeEntities(link[1]), folder).href;
+          if (url !== filing.url && url.startsWith(folder) && /^[a-z0-9._-]+\.html?$/i.test(url.slice(folder.length)))
+            return { url, title: 'SEC 6-K – ' + label.trim().slice(0, 180), period: null };
+        }
+        return null;
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (!unavailable) throw error;
+        unavailable.push(filing);
+        return null;
+      }
+    }));
+    return reports.filter((report): report is SecReport => report !== null);
   }
   private async resolveCik(position: AnalysisPosition, signal?: AbortSignal): Promise<string | null> {
     const known = SEC_CIK_BY_ISIN[position.isin.trim().toUpperCase()];
@@ -1390,7 +1430,8 @@ export class PrimaryRiskResearch {
         let filings = this.submissions.get(cik)?.filings;
         if (cik === '0000353278' && filings) filings = filings.filter(filing =>
           /\/caq[1-4]20\d{2}\.htm$/i.test(filing.url) || /\/nvo-20\d{6}\.htm$/i.test(filing.url));
-        if (forceRefresh || !filings?.length || this.now() - this.submissions.get(cik)!.fetchedAt >= DAY) {
+        if (forceRefresh || !filings?.length || filings.some(filing => /^SEC 6-K(?: \d{4}-\d{2}-\d{2})?$/.test(filing.title))
+          || this.now() - this.submissions.get(cik)!.fetchedAt >= DAY) {
           const requestStartedAt = Date.now();
           if (spaceX) onSpaceXStep?.('sec-discovery');
           if (spaceX) logSpaceX('submissions-request-start', { source: `data.sec.gov/submissions/CIK${cik}.json`, cached: false });
@@ -1399,9 +1440,11 @@ export class PrimaryRiskResearch {
             signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          filings = secUrls(cik, await response.json());
+          const unavailable: SecReport[] = [];
+          filings = await this.secFinancialReports(cik, await response.json(), signal, unavailable);
+          for (const filing of unavailable) gaps.push('Anlagen mit Finanzzahlen konnten in der SEC-6-K-Einreichung nicht geprüft werden: ' + filing.url);
           if (spaceX) logSpaceX('submissions-request-complete', { elapsedMs: Date.now() - requestStartedAt, status: response.status, filings: filings.length });
-          this.submissions.set(cik, { filings, fetchedAt: this.now() });
+          if (!unavailable.length) this.submissions.set(cik, { filings, fetchedAt: this.now() });
           try { this.save(); } catch { /* This run can still use the retrieved directory. */ }
         }
         const discoveredProspectus = this.cikCache.get(isin)?.newerProspectus;
@@ -1558,7 +1601,14 @@ export class PrimaryRiskResearch {
         if (position.type !== 'Stock' && !treasuryGeneral && !apolloCompanion && !excerpt.toUpperCase().includes(position.isin.trim().toUpperCase())
           && !(position.type === 'Bond' && excerpt.includes(position.isin.trim().slice(2, -1))))
           throw new Error('Instrument identity absent from risk excerpt');
-        const period = providerFiling?.period ?? (providerAllowed.has(url) ? stored?.period : undefined) ?? filingDetails.get(url)?.period ?? KNOWN_STOCK_REPORT_PERIOD(position.isin.trim().toUpperCase(), url)
+        const filing = filingDetails.get(url);
+        const exhibitPeriodText = filing?.title.startsWith('SEC 6-K – ')
+          ? /\b(?:quarter|months?|year|period) ended\s+([a-z]+\s+\d{1,2},?\s+20\d{2})\b/i.exec(decodeEntities(prospectusText(plain).slice(0, 5000)))?.[1]
+          : undefined;
+        const exhibitPeriod = exhibitPeriodText ? Date.parse(exhibitPeriodText + ' UTC') : NaN;
+        const period = providerFiling?.period ?? (providerAllowed.has(url) ? stored?.period : undefined) ?? filing?.period
+          ?? (Number.isFinite(exhibitPeriod) && exhibitPeriod <= this.now() ? new Date(exhibitPeriod).toISOString().slice(0, 10) : null)
+          ?? KNOWN_STOCK_REPORT_PERIOD(position.isin.trim().toUpperCase(), url)
           ?? (position.isin.trim().toUpperCase() === TREASURY_BOND_ISIN && treasuryAuctionUrl(url)
             ? url.includes('/R_20200819_3.pdf') ? '2020-08-19' : '2020-10-15' : null)
           ?? (position.type === 'Stock' ? null : productDocumentPeriod(plain, this.now()));

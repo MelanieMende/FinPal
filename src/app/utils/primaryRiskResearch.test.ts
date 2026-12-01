@@ -749,6 +749,39 @@ it('maps Novo Nordisk B shares and ADRs to the issuer and selects the financial 
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
 
+it('reloads a financial 6-K exhibit and clears the freshness warning without requiring an announcement', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-sec-exhibits-'));
+  const now = Date.parse('2026-12-01T10:00:00Z');
+  const position = { id: 51, name: 'JinkoSolar Holding Co Ltd DR', isin: 'US47759T1007', symbol: 'JKS', type: 'Stock' } as AnalysisPosition;
+  const base = 'https://www.sec.gov/Archives/edgar/data/1481513/';
+  const exhibit = base + '000110465926120431/tm2628624d1_ex99-1.htm';
+  const annual = { title: 'SEC 20-F', url: base + '000110465926050737/jks-20251231x20f.htm' };
+  const fetcher = jest.fn(async (url: string) => {
+    if (url.includes('/submissions/')) return Response.json({ filings: { recent: {
+      form: ['6-K', '6-K', '20-F'],
+      accessionNumber: ['0001104659-26-120431', '0001104659-26-118304', '0001104659-26-050737'],
+      primaryDocument: ['tm2628624d1_6k.htm', 'tm2628191d1_6k.htm', 'jks-20251231x20f.htm'],
+      reportDate: ['2026-10-30', '2026-10-23', '2025-12-31'],
+    } } });
+    if (url.endsWith('tm2628624d1_6k.htm')) return new Response(
+      '<a href="tm2628624d1_ex99-1.htm"><b>Jinko Holdings Announces Third Quarter 2026 Financial Results</b></a>');
+    if (url.endsWith('tm2628191d1_6k.htm')) return new Response(
+      '<a href="notice.htm">Jinko Holdings Schedules Release of Third Quarter 2026 Financial Results</a>');
+    if (url === exhibit || url === annual.url) return new Response(
+      'For the quarter ended September 30, 2026. Net loss was RMB170 million. Cash and cash equivalents were RMB20 million.');
+    return new Response('', { status: 404 });
+  });
+  try {
+    const research = new PrimaryRiskResearch(path.join(folder, 'cache.json'), fetcher as unknown as typeof fetch, () => now);
+    expect(await research.checkPublicationFreshness(position, [annual])).toMatchObject({ newerReportAvailable: true });
+    const loaded = await research.collect(position, undefined, [], true);
+    expect(loaded.documents[0]).toMatchObject({ source: { url: exhibit }, period: '2026-09-30' });
+    expect(await research.checkPublicationFreshness(position, loaded.documents.map(document => document.source)))
+      .toMatchObject({ newerReportAvailable: false, publicationCheckVerified: true });
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/notice.htm'))).toBe(false);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
 it('accepts only issuer-hosted product documents for the exact ISIN and keeps them for 24 hours', async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-product-documents-'));
   const now = Date.parse('2026-10-22T10:00:00Z');
@@ -884,7 +917,7 @@ it('loads Munich Re issuer reports for its German ISIN and reuses their dated ex
     fs.writeFileSync(file, JSON.stringify(saved));
     const upgraded = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now).collect(position);
     expect(fetcher).toHaveBeenCalledTimes(12);
-    expect(upgraded.documents.find(doc => doc.source.url.includes('Group-Annual-Report-2025'))?.excerptVersion).toBe(8);
+    expect(upgraded.documents.find(doc => doc.source.url.includes('Group-Annual-Report-2025'))?.excerptVersion).toBe(10);
     const wrongFetcher = jest.fn(async () => new Response(report.replaceAll('Munich Re', 'Other Company'), { headers: { 'content-type': 'application/pdf' } }));
     const wrong = await new PrimaryRiskResearch(path.join(folder, 'wrong.json'), wrongFetcher as unknown as typeof fetch, () => now).collect(position);
     expect(wrong.discoveryChecked).toBe(false);
@@ -946,7 +979,7 @@ it('loads Rheinmetall half-year and annual issuer reports for its verified ISIN'
     expect(first.documents.map(doc => doc.source.url)).toEqual(knownResearchSources(position));
     expect(first.documents[0].excerpt).toContain('Earnings after taxes');
     expect(first.documents[0].excerpt).toContain('Operating result margin');
-    expect(first.documents.every(doc => doc.excerptVersion === 7)).toBe(true);
+    expect(first.documents.every(doc => doc.excerptVersion === 9)).toBe(true);
     const second = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now).collect(position);
     expect(second.documents).toHaveLength(2);
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -1175,14 +1208,14 @@ it('rebuilds cached stock excerpts created before the earnings and margin extrac
     const file = path.join(folder, 'documents.json');
     const research = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now);
     const first = await research.collect(position);
-    expect(first.documents[0].excerptVersion).toBe(7);
+    expect(first.documents[0].excerptVersion).toBe(9);
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     delete saved.documents[0].excerptVersion;
     saved.documents[0].excerpt = 'Old excerpt';
     fs.writeFileSync(file, JSON.stringify(saved));
     const second = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now).collect(position);
     expect(second.documents[0].excerpt).toContain('Net earnings attributable');
-    expect(second.documents[0].excerptVersion).toBe(7);
+    expect(second.documents[0].excerptVersion).toBe(9);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
 

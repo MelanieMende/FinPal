@@ -29,6 +29,41 @@ const assessment = {
   ],
 };
 
+it('validates narrative loss signs and reads dated principal repayments from the report', () => {
+  const net = 'Net loss attributable to Jinko Holdings Limited&rsquo;s ordinary shareholders was RMB170.0 million.';
+  const margin = 'Operating loss margin was 0.6% in the third quarter of 2026.';
+  const annual = riskExcerpt('<p>Future principal repayments on the long-term borrowings are as follows (RMB in thousands):</p>'
+    + '<table><tr><td>Year ending December 31,</td><td>RMB</td></tr><tr><td>Year ended December 31</td></tr>'
+    + '<tr><td>2026</td><td>9,190,533</td></tr><tr><td>2027</td><td>10,948,573</td></tr><tr><td>Thereafter</td><td>414,506</td></tr></table>');
+  const reports = { ...set, documents: [{ ...document, period: '2026-09-30', excerpt: net + ' ' + margin },
+    { ...document, excerpt: annual }] };
+  const metrics = [
+    { name: 'net-income', value: -170, unit: 'Mio. RMB', period: 'Q3 2026', documentIndex: 0, quote: net },
+    { name: 'operating-margin', value: -0.6, unit: '%', period: 'Q3 2026', documentIndex: 0, quote: margin },
+  ];
+  expect(validateRiskAssessment(position, reports, { metrics }).metrics).toEqual(expect.arrayContaining([
+    ...metrics,
+    expect.objectContaining({ name: 'debt-maturities', value: 9190533, unit: 'RMB thousands', period: 'Fällig 2026 (Stand 2025-12-31)' }),
+    expect.objectContaining({ name: 'debt-maturities', value: 10948573, period: 'Fällig 2027 (Stand 2025-12-31)' }),
+  ]));
+  expect(validateRiskAssessment(position, reports, { metrics: metrics.map(metric => ({ ...metric, value: -metric.value })) }).metrics)
+    .not.toEqual(expect.arrayContaining([expect.objectContaining({ name: 'net-income' })]));
+});
+
+it('marks a dated liquidity outlook as reviewed uncertainty without claiming going concern', () => {
+  const outlook = 'Our management believes that our cash position as of December 31, 2025, the cash expected to be generated from our operations, and funds available from borrowings under our credit facilities will be sufficient to meet our working capital and capital expenditure requirements for at least the next 12 months from the date of this annual report.';
+  const reports = { ...set, documents: [{ ...document, excerpt: excerpt.replace('Management concluded there is no substantial doubt about going concern.', outlook) }] };
+  const input = { ...assessment, checks: assessment.checks.filter(check => check.flag !== 'going-concern') };
+  const result = validateRiskAssessment(position, reports, input);
+  expect(result.checks.find(check => check.flag === 'going-concern'))
+    .toMatchObject({ finding: 'unknown', reviewedResidual: true, documentIndex: 0 });
+  expect(riskForModel(result)).toMatchObject({ decisionReadiness: 'reviewed-uncertainty', materialRisks: ['financing'],
+    rationale: expect.stringContaining('Fortführung: geprüfte Restunsicherheit') });
+  const explicit = validateRiskAssessment(position, { ...reports, documents: [{ ...reports.documents[0],
+    excerpt: reports.documents[0].excerpt + ' There is substantial doubt about our ability to continue as a going concern.' }] }, input);
+  expect(explicit.checks.find(check => check.flag === 'going-concern')?.reviewedResidual).toBeUndefined();
+});
+
 it('accepts only a concrete data blocker tied to an unknown check', () => {
   const unknown = { ...assessment, checks: assessment.checks.map(check => check.flag === 'going-concern'
     ? { ...check, finding: 'unknown', reason: 'Entscheidende Angabe fehlt.', documentIndex: null, quote: '' } : check),

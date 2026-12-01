@@ -613,16 +613,20 @@ export class PortfolioAnalysisService {
   private async recoverRiskAssessment(position: import('./portfolioAnalysis').AnalysisPosition, set: RiskDocumentSet, record: PrimaryRiskRecord,
     key: string, model: string, provider: 'chatgpt' | 'api', effort: import('./portfolioAnalysis').ReasoningEffort | undefined,
     signal: AbortSignal, onActivity: () => void, onRetry: () => void): Promise<PrimaryRiskRecord> {
-    const invalidChecks = record.checks.filter(check => check.finding === 'unknown' && check.reason === 'Kein überprüfbarer Befund mit Textstelle.').map(check => check.flag);
+    const invalidChecks = record.checks.filter(check => check.finding === 'unknown'
+      && (check.reason === 'Kein überprüfbarer Befund mit Textstelle.' || check.flag === 'regulatory'
+        && set.documents.some(document => /detained shipments|withhold release order|countervailing duties/i.test(document.excerpt)))).map(check => check.flag);
     const missingIncome = position.type === 'Stock' && record.checks.some(check => check.flag === 'loss-making' && check.finding === 'risk')
       && !record.metrics.some(metric => metric.name === 'net-income');
     const missingMaturities = position.type === 'Stock' && !record.metrics.some(metric => metric.name === 'debt-maturities')
       && set.documents.some(document => /(?:(?:principal amount|outstanding (?:notes|debt|borrowings))[\s\S]{0,300}|(?:issued|placed|issuance of)[\s\S]{0,100}?(?:bonds?|notes?)[\s\S]{0,180}?)\b(?:maturing|matures?|maturity|due)\b[\s\S]{0,100}\b20\d{2}\b/i.test(document.excerpt));
-    if (!invalidChecks.length && !missingIncome && !missingMaturities) return record;
+    const missingMargin = position.type === 'Stock' && !record.metrics.some(metric => metric.name === 'operating-margin')
+      && set.documents.some(document => /\b(?:operating (?:income |loss )?margin|EBIT margin)\b[\s\S]{0,80}\d[\d.,]*\s*(?:%|percent)/i.test(document.excerpt));
+    if (!invalidChecks.length && !missingIncome && !missingMargin && !missingMaturities) return record;
     try {
       const correction = await this.response(key, model, provider, effort, {
-        instructions: `${riskReviewInstructions(position)} Prüfe die genannten offenen Felder gezielt erneut. evidenceCandidates sind Suchhilfen, keine fertigen Befunde: Beurteile ihre Bedeutung im Dokumentkontext und wähle gegebenenfalls eine zusammenhängende wörtliche Teilstelle mit höchstens 400 Zeichen, dem passenden Suchbegriff und dem richtigen Dokumentindex. Nenne bei weiterhin offenen Feldern den konkreten Grund. Erfasse fehlende Kennzahlen nur mit Zahl, Einheit, Zeitraum und wörtlichem Beleg. Negative Tabellenwerte in Klammern sind negative Zahlen. Verwechsle Kreditrahmen nicht mit abgerufenen Schulden oder sonstigen Verpflichtungen. Wenn nicht eindeutig, lasse die Angabe offen.`,
-        input: [{ role: 'user', content: JSON.stringify({ ...riskReviewInput(position, set), invalidChecks, evidenceCandidates: riskEvidenceCandidates(set, invalidChecks), missingIncome, missingMaturities }) }],
+        instructions: `${riskReviewInstructions(position)} Prüfe die genannten offenen Felder gezielt erneut. evidenceCandidates sind Suchhilfen, keine fertigen Befunde: Beurteile ihre Bedeutung im Dokumentkontext und wähle gegebenenfalls eine zusammenhängende wörtliche Teilstelle mit höchstens 400 Zeichen, dem passenden Suchbegriff und dem richtigen Dokumentindex. Nenne bei weiterhin offenen Feldern den konkreten Grund. Erfasse fehlende Kennzahlen nur mit Zahl, Einheit, Zeitraum und wörtlichem Beleg. Negative Tabellenwerte in Klammern sind negative Zahlen. Bei explizitem Nettoverlust oder operativer Verlustmarge erfasse den genannten Betrag mit negativem Vorzeichen. Prüfe bei regulatorischen Risiken berichtete Maßnahmen und deren tatsächliche Wirkung getrennt von möglichen Folgen. Verwechsle Kreditrahmen nicht mit abgerufenen Schulden oder sonstigen Verpflichtungen. Wenn nicht eindeutig, lasse die Angabe offen.`,
+        input: [{ role: 'user', content: JSON.stringify({ ...riskReviewInput(position, set), invalidChecks, evidenceCandidates: riskEvidenceCandidates(set, invalidChecks), missingIncome, missingMargin, missingMaturities }) }],
         text: { format: { type: 'json_schema', name: 'primary_risk_assessment', strict: true, schema: riskAssessmentSchema(position) } },
       }, signal, onActivity, onRetry);
       const correctionValue = JSON.parse(responseText(correction, 'analysis'));

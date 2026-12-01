@@ -1,6 +1,8 @@
 import type { AnalysisPosition } from './portfolioAnalysis';
 
 export const ASSET_RISK_POLICY_VERSION = 'asset-type-primary-review-v9';
+
+export const managementLiquidityOutlook = /\b(?:our management believes|management believes|we believe)\b[^.!?]{0,255}?\b(?:cash|liquidity|financial resources|available funding)\b[^.!?]{0,255}?\b(?:sufficient|adequate)\b[^.!?]{0,170}?\b(?:12|twelve)\s+months\b/i;
 export const riskChecksByType = {
   Stock: ['loss-making', 'low-margin', 'financing', 'going-concern', 'regulatory'],
   ETF: ['identity', 'strategy', 'costs', 'concentration', 'liquidity', 'structure', 'currency', 'regulatory'],
@@ -46,7 +48,7 @@ export const riskEvidenceTerms: Record<RiskCheckName, RegExp> = {
   'low-margin': /margin|marge|gross profit|operating income/i,
   financing: /cash|debt|borrow|maturit|liquid|finanz|fälligkeit|credit|obligation|commitment|\bbonds?\b|\bloans?\b/i,
   'going-concern': /going concern|substantial doubt|existential risks?|continued existence|fortführ|bestandsgefährd/i,
-  regulatory: /regulat|legal proceeding|litigation|tariff|export controls?|verfahren|aufsicht|sanction|règlement|réglementée|agréée|CSSF/i,
+  regulatory: /regulat|legal proceeding|litigation|tariff|export controls?|detained shipments|withhold release order|anti.dumping|countervailing duties|verfahren|aufsicht|sanction|règlement|réglementée|agréée|CSSF/i,
   identity: /ISIN|CUSIP|share class|anteilsklasse|fund name|emittent|issuer|token|Bitcoin network|Bitcoin.s public ledger/i,
   strategy: /objective|strategy|index|benchmark|replication|anlageziel|anlagepolitik|anlagestrategie|Sekundärinvestition|Co-Investition|objectif d'investissement|stratégie/i,
   costs: /expense|charge|fee|cost|TER|kosten|gebühr|frais|coûts|commission liée/i,

@@ -3,6 +3,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 interface Encryption { isEncryptionAvailable(): boolean; encryptString(value: string): Buffer; decryptString(value: Buffer): string; getSelectedStorageBackend?(): string; }
 export interface SessionCredentials {phone: string; pin: string;}
+
+export class TradeRepublicSessionRequiredError extends Error {
+  constructor() {
+    super('Trade Republic: Für den Dokumentenabgleich fehlt eine gültige Sitzung. Unter „Assets“ → „Trade Republic handeln“ → „Mit Trade Republic verbinden“ anmelden und den Abgleich wiederholen.');
+  }
+}
+
 const binding = (value: SessionCredentials) => crypto.createHash('sha256').update(JSON.stringify([value.phone.trim(), value.pin.trim()])).digest('hex');
 function validCookies(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.length > 0 && value.length <= 100 && JSON.stringify(value).length <= 200000 && value.every(c =>

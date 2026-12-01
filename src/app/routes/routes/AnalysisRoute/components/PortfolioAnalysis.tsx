@@ -141,12 +141,12 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
         <Icon icon={current && !excerptNeedsRefresh && !newReportAwaitingReview ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />
         <span className="min-w-0 break-words">Primärberichte: {loading && forceReload ? 'wird ausgeführt'
           : excerptNeedsRefresh ? 'neuer Auszug erforderlich'
-            : reportVersionAvailable ? status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
+            : reportVersionAvailable ? status?.freshnessMethod === 'trade-republic-kid' ? 'geändertes Basisinformationsblatt · neu laden' : status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
               : newReportAwaitingReview ? 'Berichte geladen · Risikoprüfung ausstehend'
                 : noPeriodicReports || prospectusIncomplete ? 'SEC-Verzeichnis geprüft · Prospektaktualität offen'
                 : periodComparisonIncomplete ? 'Periodenabgleich durchgeführt · Abdeckung offen'
                 : publicationCheckUnverified ? 'Aktualität prüfen'
-                  : current ? 'geladen · aktuell' : documents.length ? 'geladen · Aktualität offen' : 'keine Berichte geladen'}</span>
+                  : current ? status?.freshnessMethod === 'trade-republic-kid' ? 'Basisinformationsblatt bei Trade Republic abgeglichen' : 'geladen · aktuell' : documents.length ? 'geladen · Aktualität offen' : 'keine Berichte geladen'}</span>
         <Icon icon="chevron-right" size={12} aria-hidden="true" className="ml-auto shrink-0 text-gray-500 transition-transform group-open:rotate-90" />
       </summary>
     </details>
@@ -160,6 +160,7 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
     </div>
     </div>
       <div id={`primary-documents-details-${risk.key}`} hidden={!expanded} className="mt-2 min-w-0 space-y-2 border-t border-white/10 pt-2">
+        {status?.freshnessMethod === 'trade-republic-kid' && <p className="m-0 text-xs text-gray-400">Der Abgleich bei Trade Republic umfasst das Basisinformationsblatt. Die Aktualität von Prospekt und Jahresbericht bleibt offen.</p>}
         {(status?.freshnessMethod === 'financialfilings' || status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') && <div className="space-y-1 text-xs text-amber-200">
           <p className="m-0">{status.freshnessMethod === 'ishares' ? 'iShares-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : status.freshnessMethod === 'vanguard' ? 'Vanguard-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : 'Berichtsverzeichnis von FinancialFilings abgefragt.'}</p>
           {status.freshnessCoverage === 'period-comparison-incomplete' && <p className="m-0">Verglichen wurden Berichte mit neuerem Periodenende. Änderungen innerhalb derselben Periode und die Vollständigkeit der Anbieterabdeckung bleiben offen.</p>}
@@ -168,7 +169,7 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
         {newReportAwaitingReview
           ? <p className="m-0 text-xs text-amber-200">Berichte wurden neu geladen. Die inhaltliche Risikoprüfung steht noch aus; bitte „Risiken neu prüfen“ wählen.</p>
           : reportVersionAvailable
-            ? <p className="m-0 text-xs text-amber-200">{status?.freshnessMethod === 'financialfilings' ? status.freshnessCoverage === 'period-comparison-incomplete' ? 'Der Anbieter meldet möglicherweise neuere Berichte. „Berichte neu laden“ prüft Emittent und Berichtsperiode im Dokument. Danach die Risiken erneut prüfen.' : 'Der Anbieter meldet möglicherweise neuere Berichte. Die Treffer müssen geprüft werden und werden noch nicht automatisch übernommen.' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'Der Anbieter führt noch nicht geladene oder geänderte Unterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : 'Ein neuer Bericht ist verfügbar. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.'}</p>
+            ? <p className="m-0 text-xs text-amber-200">{status?.freshnessMethod === 'trade-republic-kid' ? 'Trade Republic liefert ein abweichendes Basisinformationsblatt. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : status?.freshnessMethod === 'financialfilings' ? status.freshnessCoverage === 'period-comparison-incomplete' ? 'Der Anbieter meldet möglicherweise neuere Berichte. „Berichte neu laden“ prüft Emittent und Berichtsperiode im Dokument. Danach die Risiken erneut prüfen.' : 'Der Anbieter meldet möglicherweise neuere Berichte. Die Treffer müssen geprüft werden und werden noch nicht automatisch übernommen.' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'Der Anbieter führt noch nicht geladene oder geänderte Unterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : 'Ein neuer Bericht ist verfügbar. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.'}</p>
             : prospectusIncomplete
               ? <p className="m-0 text-xs text-amber-200">Neuere SEC-Veröffentlichungen konnten dem Wertpapier nicht eindeutig zugeordnet werden. Die Aktualität der geladenen Prospekte bleibt offen.</p>
             : noPeriodicReports

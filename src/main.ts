@@ -51,7 +51,13 @@ const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 const portfolioAnalysis = new PortfolioAnalysisService(dataPath, fetch, chatGptAuth,
   createYahooMarketForecastProvider(yahooFinance, { cacheFile: path.join(dataPath, 'portfolio-market-forecast-cache.json') }),
   createCandidateMarketQuoteProvider({ cacheFile: path.join(dataPath, 'portfolio-candidate-quote-cache.json') }),
-  createDeterministicOnlineResearchProvider(yahooFinance, { cacheFile: path.join(dataPath, 'portfolio-online-research-cache.json') }));
+  createDeterministicOnlineResearchProvider(yahooFinance, { cacheFile: path.join(dataPath, 'portfolio-online-research-cache.json') }),
+  async isin => {
+    const process = await tradeRepublicSync.createTradingProcess(true);
+    const transport = tradingProcessTransport(process);
+    try { return await transport.request('readInstrument', { isin }); }
+    finally { transport.close(); }
+  });
 
 let appState: {
   dataPath: string;

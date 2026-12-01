@@ -5,6 +5,92 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { AnalysisPosition } from './portfolioAnalysis';
 import { PrimaryRiskResearch, riskExcerpt } from './primaryRiskResearch';
+import { validateRiskAssessment } from './primaryRiskAssessment';
+import { TradeRepublicSessionRequiredError } from './tradeRepublicSession';
+
+it('matches a public Trade Republic KID to its ISIN without requesting a broker session', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-public-kid-'));
+  try {
+    const position = { id: 32, name: 'Testfonds', symbol: '', type: 'Fund', isin: 'LU0001234567' } as AnalysisPosition;
+    const url = `https://assets.traderepublic.com/files/kids/PRIIPSEU_${position.isin}_de_DE.pdf`;
+    const fetcher = jest.fn(async () => new Response(
+      `%PDF-1.7
+Basisinformationsblatt
+ISIN: ${position.isin}. Dieses Basisinformationsblatt trägt das Datum vom: 31. März 2026.
+Zusammensetzung der Kosten
+Einstiegskosten 0.00 %
+Ausstiegskosten 0.00 %
+Verwaltungsgebühren und sonstige Verwaltungs- oder Betriebskosten 3.78 %
+Transaktionskosten 0.00 %
+Erfolgsgebühren 3.06 %
+Wie lange sollte ich die Anlage halten?`));
+    const instrument = jest.fn(async () => { throw new TradeRepublicSessionRequiredError(); });
+    const research = new PrimaryRiskResearch(path.join(folder, 'documents.json'), fetcher as unknown as typeof fetch,
+      () => Date.parse('2026-11-30'), undefined, undefined, instrument);
+    const status = await research.checkPublicationFreshness(position, [{ title: 'Basisinformationsblatt', url: 'https://issuer.example/kid.pdf' }]);
+    expect(status).toMatchObject({ publicationCheckVerified: true, newerReportAvailable: true,
+      discoveredReports: [{ title: expect.stringContaining('2026-03-31'), url }] });
+    expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'error' }));
+    expect(instrument).not.toHaveBeenCalled();
+    const set = await research.collect(position, undefined, [], true);
+    const record = validateRiskAssessment(position, set, {
+      checks: [{ flag: 'costs', finding: 'unknown', reason: 'Keine Kosten im Auszug gefunden.' }],
+      decisionBlocker: { flag: 'costs', reason: 'Für die Entscheidung fehlen die Produktkosten.' },
+    });
+    expect(record.decisionBlocker).toBeUndefined();
+    expect(record.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ flag: 'costs', finding: 'risk', reason: expect.stringMatching(/Einstieg 0,00 %.*Ausstieg 0,00 %.*3,78 %.*Transaktionskosten 0,00 %.*3,06 %/) }),
+      expect.objectContaining({ flag: 'valuation', finding: 'unknown' }),
+    ]));
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+it('stages an exact-ISIN broker KID and detects subsequent changes at the same URL', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-broker-kid-'));
+  try {
+    const file = path.join(folder, 'documents.json');
+    const position = { id: 32, name: 'Testfonds', type: 'Fund', isin: 'LU0001234567', symbol: '' } as AnalysisPosition;
+    const old = { title: 'Basisinformationsblatt', url: 'https://issuer.example/kid.pdf' };
+    const url = 'https://assets.traderepublic.com/funds/kid.pdf';
+    const instrument = jest.fn(async () => ({ isin: position.isin, documents: [{ type: 'KID', url }] }));
+    let pdf = '%PDF-1.7 Basisinformationsblatt. ISIN: LU0001234567. Dieses Basisinformationsblatt trägt das Datum vom: 12. November 2026. Management fees 1.5%.';
+    const fetcher = jest.fn(async (address: string) => address.includes('/files/kids/')
+      ? new Response(null, { status: 404 }) : new Response(pdf));
+    const research = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => Date.parse('2026-11-30'), undefined, undefined, instrument);
+    expect(await research.checkPublicationFreshness(position, [old])).toMatchObject({
+      freshnessMethod: 'trade-republic-kid', newerReportAvailable: true, publicationCheckVerified: true,
+    });
+    expect(research.cachedSources(position, [])).toEqual([]);
+    const loaded = await research.collect(position, undefined, [], true);
+    expect(loaded.documents[0]).toMatchObject({ period: '2026-11-12', identity: position.isin, source: { url } });
+    const sources = loaded.documents.map(document => document.source);
+    expect(await research.checkPublicationFreshness(position, sources)).toMatchObject({ newerReportAvailable: false });
+    pdf = pdf.replace('1.5%', '1.6%');
+    expect(await research.checkPublicationFreshness(position, sources)).toMatchObject({ newerReportAvailable: true });
+    const restarted = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => Date.parse('2026-11-30'), undefined, undefined, instrument);
+    expect((await restarted.collect(position, undefined, [], true)).documents[0].hash).not.toBe(loaded.documents[0].hash);
+    pdf = pdf.replace(position.isin, 'LU0001234568');
+    await expect(restarted.checkPublicationFreshness(position, sources)).rejects.toThrow('ISIN im PDF');
+    expect(restarted.publicationStatus(position, sources)).toMatchObject({ publicationCheckVerified: false });
+    instrument.mockRejectedValueOnce(new TradeRepublicSessionRequiredError());
+    await expect(restarted.checkPublicationFreshness(position, sources)).rejects.toThrow('Mit Trade Republic verbinden');
+    expect(restarted.publicationStatus(position, sources)).toMatchObject({
+      publicationCheckVerified: false,
+      freshnessError: expect.stringContaining('Für den Dokumentenabgleich fehlt eine gültige Sitzung'),
+    });
+    for (const [documents, message] of [
+      [[], 'fehlt ein Link'],
+      [[{ type: 'KID', url: 'https://issuer.example/kid.pdf' }], 'unterstützte HTTPS-Adresse'],
+      [[{ type: 'KID', url }, { type: 'KID', url: url.replace('kid.pdf', 'other.pdf') }], 'mehrere unterschiedliche Links'],
+    ] as const) {
+      instrument.mockResolvedValueOnce({ isin: position.isin, documents: [...documents] });
+      await expect(restarted.checkPublicationFreshness(position, sources)).rejects.toThrow(message);
+      expect(restarted.publicationStatus(position, sources)).toMatchObject({
+        publicationCheckVerified: false, freshnessError: expect.stringContaining(message),
+      });
+    }
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
 
 it('finds later-period provider reports for a stock without equating copied URLs or earnings releases', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-period-'));

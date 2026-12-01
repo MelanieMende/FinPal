@@ -85,7 +85,7 @@ async def handle(command):
     global tr, connected
     operation = command['operation']
     data = command.get('data') or {}
-    if operation == 'start':
+    if operation in ('start', 'readInstrument'):
         tr = TradeRepublicApi(phone_no=data['phone'], pin=data['pin'], locale='de', save_cookies=False, use_v2_login=True)
         if restore_session(data.get('session')):
             try:
@@ -96,9 +96,13 @@ async def handle(command):
                     raise BrokerRequestFailure('session', error) from None
                 tr._websession.cookies.clear()
             else:
+                if operation == 'readInstrument':
+                    return await query({'type': 'instrument', 'id': data['isin']})
                 accounts = await query({'type': 'accountPairs'})
                 connected = True
                 return {**accounts, 'resumed': True}
+        if operation == 'readInstrument':
+            return None
         await asyncio.to_thread(tr.initiate_weblogin)
         return {'requiresCode': bool(tr.weblogin_needs_authenticator)}
     if operation == 'complete':

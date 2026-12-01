@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { safeStorage } from 'electron';
 import extract from 'extract-zip';
-import { TradeRepublicSessionStore } from './tradeRepublicSession';
+import { TradeRepublicSessionRequiredError, TradeRepublicSessionStore } from './tradeRepublicSession';
 import { tradeRepublicTradingWorker } from './tradeRepublicTradingWorker';
 import { tradeRepublicPortfolioExport } from './tradeRepublicPortfolioExport';
 import { tradeRepublicTransactionExport } from './tradeRepublicTransactionExport';
@@ -311,10 +311,13 @@ export class TradeRepublicSync {
       return { ...result, quotes: quoteCache.quotes, quotesFetchedAt: quoteCache.fetchedAt, quoteError, lastSyncAt };
     } finally { fs.rmSync(tempDir, { recursive: true, force: true }); }
   }
-  async createTradingProcess() {
+  async createTradingProcess(requireStoredSession = false) {
     let login: TradeRepublicCredentials | null;
     try { login = this.readCredentials(); } catch { throw new Error('Der gespeicherte Trade-Republic-Zugang ist nicht lesbar. Bitte unter Import erneut speichern.'); }
     if (!login || typeof login.phone !== 'string' || typeof login.pin !== 'string' || !login.phone.trim() || !login.pin.trim()) throw new Error('Bitte zuerst unter Import den Trade-Republic-Zugang sicher speichern.');
+    const credentials = {phone: login.phone.trim(), pin: login.pin.trim()};
+    const session = this.tradingSession.load(credentials);
+    if (requireStoredSession && !session) throw new TradeRepublicSessionRequiredError();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-tr-trading-'));
     try {
       const isolatedHome = path.join(tempDir, 'profile');
@@ -332,9 +335,8 @@ export class TradeRepublicSync {
         fs.rmSync(target, { recursive: true, force: true });
       };
       child.once('close', cleanup);
-      const credentials = {phone: login.phone.trim(), pin: login.pin.trim()};
       const generation = this.tradingSessionGeneration;
-      return { child, credentials, session: this.tradingSession.load(credentials), saveSession: (cookies: unknown) => {
+      return { child, credentials, session, saveSession: (cookies: unknown) => {
         const current = this.readCredentials();
         if (generation === this.tradingSessionGeneration && current && current.phone.trim() === credentials.phone && current.pin.trim() === credentials.pin) this.tradingSession.save(credentials, cookies);
       }, dispose: () => {

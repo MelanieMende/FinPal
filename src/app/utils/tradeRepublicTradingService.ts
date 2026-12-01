@@ -44,7 +44,12 @@ export function tradingProcessTransport(process: {child: ChildProcessWithoutNull
       const id = ++sequence;
       const timer = setTimeout(() => { process.dispose(); fail(); }, 180000);
       pending.set(id, {resolve, reject, timer});
-      if (operation === 'start' && process.credentials) { data = {phone: process.credentials.phone, pin: process.credentials.pin, session: process.session}; process.credentials = undefined; process.session = undefined; }
+      if ((operation === 'start' || operation === 'readInstrument') && process.credentials) {
+        data = { ...(operation === 'readInstrument' ? data as { isin: string } : {}),
+          phone: process.credentials.phone, pin: process.credentials.pin, session: process.session };
+        process.credentials = undefined;
+        process.session = undefined;
+      }
       process.child.stdin.write(JSON.stringify({id, operation, data}) + '\n', error => { if (error) { process.dispose(); fail(); } });
     }); },
     close() { process.dispose(); fail(); },

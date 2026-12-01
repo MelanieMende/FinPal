@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { AnalysisPosition, AnalysisSource } from './portfolioAnalysis';
+import { eltifProductTerms } from './eltifProductTerms';
 import type { FundamentalRiskAssessment } from './robustForecastModel';
 import type { RiskDocument, RiskDocumentSet } from './primaryRiskResearch';
 import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
@@ -677,12 +678,41 @@ function qualifyLufthansaContinuity(position: AnalysisPosition, check: RiskCheck
     reason: 'Stand 30.09.2026: Der Vorstand beurteilt die Liquidität unter Einbezug der Unternehmens- und Liquiditätsplanung, möglicher Finanzierungsmaßnahmen und bestehender Unsicherheiten für die nächsten 18 Monate als gesichert. Der Konzernabschluss wurde auf Going-Concern-Basis erstellt; dies ist keine Garantie über diesen Zeitraum hinaus.' };
 }
 function qualifyGermanFundKid(position: AnalysisPosition, check: RiskCheck, documents: RiskDocument[]): RiskCheck {
-  if (!['ETF', 'Fund'].includes(position.type) || check.finding !== 'unknown' || !position.isin.trim()) return check;
+  if (!['ETF', 'Fund'].includes(position.type) || (check.finding !== 'unknown' && check.flag !== 'costs') || !position.isin.trim()) return check;
   const index = documents.findIndex(doc => doc.period && /(?:basisinformationsblatt|priips|kiid)/i.test(doc.source.url)
     && doc.excerpt.toUpperCase().includes(position.isin.trim().toUpperCase()));
   const doc = documents[index];
   if (!doc) return check;
+  const text = doc.excerpt.replace(/\s+/g, ' ');
+  if (check.flag === 'costs') {
+    const rows = [
+      /Einstiegskosten\s+(\d+(?:[.,]\d+)?)\s*%/i,
+      /Ausstiegskosten\s+(\d+(?:[.,]\d+)?)\s*%/i,
+      /Verwaltungsgebühren und sonstige Verwaltungs- (?:oder|und) Betriebskosten\s+(\d+(?:[.,]\d+)?)\s*%/i,
+      /Transaktionskosten\s+(\d+(?:[.,]\d+)?)\s*%/i,
+      /Erfolgsgebühren\s+(\d+(?:[.,]\d+)?)\s*%/i,
+    ].map(pattern => pattern.exec(text));
+    if (rows.every(row => row && validQuote(row[0], doc))) {
+      const amounts = rows.map(row => row![1].replace('.', ','));
+      return { ...check, finding: amounts.some(amount => Number(amount.replace(',', '.')) > 0) ? 'risk' : 'no-risk',
+        documentIndex: index, quote: rows[2]![0],
+        reason: `KID vom ${doc.period}: Einstieg ${amounts[0]} %, Ausstieg ${amounts[1]} %, laufende Verwaltungs- und Betriebskosten ${amounts[2]} % pro Jahr, geschätzte Transaktionskosten ${amounts[3]} % pro Jahr und geschätzte Erfolgsgebühren ${amounts[4]} % unter den im KID genannten Bedingungen. Separate Vertriebs- und Brokerkosten bleiben zu prüfen.` };
+    }
+  }
+  if (check.finding !== 'unknown') return check;
+  if (check.flag === 'strategy') {
+    const quote = /Das Anlageziel des (?:Teilfonds|Fonds) besteht darin, einen langfristigen Kapitalzuwachs zu erreichen\./i.exec(text)?.[0] ?? '';
+    const approaches = ['Sekundärinvestitionen', 'Co-Investitionen'].filter(term => text.includes(term));
+    if (validQuote(quote, doc) && approaches.length)
+      return { ...check, finding: 'no-risk', documentIndex: index, quote,
+        reason: `Das KID vom ${doc.period} nennt langfristigen Kapitalzuwachs als Anlageziel und beschreibt ${approaches.join(' und ')} als Anlageformen. Aus diesen Angaben geht kein Widerspruch zum dokumentierten Anlageziel hervor.` };
+  }
   if (check.flag === 'structure') {
+    const custody = /Die Verwahrstelle des (?:Teilfonds|Fonds) ist [^.]{3,100}\./i.exec(text)?.[0];
+    const leverage = /Vorbehaltlich der im Nachtrag festgelegten Obergrenze für die Hebelung kann[^.]{0,360}\./i.exec(text)?.[0];
+    if (validQuote(custody, doc) && validQuote(leverage, doc))
+      return { ...check, finding: 'risk', documentIndex: index, quote: leverage,
+        reason: `KID vom ${doc.period}. ${custody} Die Hebelung ist nach Maßgabe des Nachtrags zulässig. Die Passage belegt die Erlaubnis, die tatsächliche Nutzung oder Höhe bleibt offen.` };
     const quote = /kurzfristige\s+besicherte\s+Ausleihungen\s+seiner\s+Anlagen\s+an\s+bestimmte\s+berechtigte\s+Dritte/i.exec(doc.excerpt)?.[0] ?? '';
     if (validQuote(quote, doc) && /(?:kann\s+derivative\s+Finanzinstrumente|derivative\s+Finanzinstrumente[^.]{0,100}einsetzen)/i.test(doc.excerpt))
       return { ...check, finding: 'risk', documentIndex: index, quote,
@@ -838,7 +868,7 @@ export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet
     ...(position.type === 'Bond' && position.isin.trim().toUpperCase() === 'US912810SQ22'
       ? { treasuryContextVersion: 1, nominalCurrency: position.bondHolding?.source === 'user-confirmed' ? position.bondHolding.currency : null } : {}),
     documents: set.documents.map(doc => [doc.source.url, doc.hash,
-      position.type === 'Stock' || position.isin.trim().toUpperCase() === 'LU3170240538' ? doc.excerptVersion ?? 0 : 0])
+      position.type === 'Stock' || doc.sourceProvider === 'trade-republic-kid' || position.isin.trim().toUpperCase() === 'LU3170240538' ? doc.excerptVersion ?? 0 : 0])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))) })).digest('hex');
 }
 export function primaryDocumentsFingerprint(set: RiskDocumentSet): string {
@@ -924,8 +954,6 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
     sources: set.documents.map(doc => doc.source) }, set.documents), set.documents);
 }
 export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessment {
-  const decisionBlocker = record.decisionBlocker && record.checks.some(check => check.flag === record.decisionBlocker!.flag && check.finding === 'unknown')
-    ? record.decisionBlocker : undefined;
   const findings = { risk: 'Risiko belegt', 'no-risk': 'kein wesentliches Risiko belegt', unknown: 'offen' };
   const metricLabels: Record<string, string> = { 'net-income': 'Periodenergebnis', 'operating-margin': 'operative Marge', cash: 'Liquidität', 'debt-maturities': 'Fälligkeiten', 'combined-ratio': 'Combined Ratio', 'solvency-ratio': 'Solvenzquote' };
   const reviewedBitcoinStructuralRisk = (check: RiskCheck) => record.isin === 'BTC' && check.finding === 'risk' && (
@@ -938,13 +966,17 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     || (check.flag === 'liquidity'
       && /strukturell/i.test(check.reason))
   );
+  const isPublicBrokerKid = (source: AnalysisSource | undefined) =>
+    source?.url === `https://assets.traderepublic.com/files/kids/PRIIPSEU_${record.isin}_de_DE.pdf`;
+  const isApolloKid = (source: AnalysisSource | undefined) => isPublicBrokerKid(source)
+    || source?.url === 'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf';
   const reviewedApolloStructuralRisk = (check: RiskCheck) => record.isin === 'LU3170240538' && check.finding === 'risk'
     && ['costs', 'liquidity', 'structure'].includes(check.flag)
     && check.documentIndex !== null
-    && record.sources[check.documentIndex]?.url === 'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf'
-    && (check.flag === 'costs' ? /(?:Frais|Coûts|2\.80\s*%|1\.71\s*%)/i.test(check.quote)
-      : check.flag === 'liquidity' ? /rachat|trimestres/i.test(check.quote)
-        : /dérivés|effet de levier|dépositaire/i.test(check.quote));
+    && isApolloKid(record.sources[check.documentIndex])
+    && (check.flag === 'costs' ? /Frais|Coûts|Verwaltungsgebühr|Betriebskosten|Erfolgsgebühr/i.test(check.quote)
+      : check.flag === 'liquidity' ? /rachat|trimestres|Rücknahme|vierteljährlich/i.test(check.quote)
+        : /dérivés|effet de levier|dépositaire|Derivate|Hebelung|Verwahrstelle/i.test(check.quote));
   const etfFlags = new Set<RiskCheckName>(['identity', 'strategy', 'costs', 'concentration', 'liquidity', 'structure', 'currency', 'regulatory']);
   const reviewedEtfStructuralRisk = (check: RiskCheck) => record.checks.length === etfFlags.size
     && record.checks.every(item => etfFlags.has(item.flag)) && check.finding === 'risk'
@@ -1041,15 +1073,23 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
       ...germanPrivateCryptoTaxSources.map(source => source.url)]
       .every(url => record.sources.some(source => source.url === url))
     && reviewedBitcoinMiCarSource;
+  const isValuationOrCurrency = (flag: RiskCheckName) => flag === 'valuation' || flag === 'currency';
   const reviewedApolloUncertainty = record.isin === 'LU3170240538' && record.status === 'unknown'
     && materialRisks.length === 0 && record.checks.length === 8
+    && record.checks.some(check => check.finding === 'unknown' && isValuationOrCurrency(check.flag))
     && record.checks.every(check => (['identity', 'strategy', 'regulatory'].includes(check.flag) && check.finding === 'no-risk')
       || reviewedApolloStructuralRisk(check)
-      || (['valuation', 'currency'].includes(check.flag) && check.finding === 'unknown'))
+      || (isValuationOrCurrency(check.flag) && check.finding === 'unknown'))
     && record.gaps.length > 0
     && record.gaps.every(gap => /^(?:valuation|currency):|^Kein datiertes aktuelles Primärdokument/.test(gap))
-    && record.sources.some(source => source.url === 'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf')
-    && record.sources.some(source => source.url === 'https://www.apollo.com/agpm-eltif');
+    && (record.sources.some(isPublicBrokerKid)
+      || (record.sources.some(isApolloKid) && record.sources.some(source => source.url === 'https://www.apollo.com/agpm-eltif')));
+  const isReviewedApolloField = (check: RiskCheck) => reviewedApolloUncertainty
+    && check.finding === 'unknown' && isValuationOrCurrency(check.flag);
+  const productTerms = reviewedApolloUncertainty ? eltifProductTerms({ isin: record.isin, type: 'Fund' }) : null;
+  const decisionBlocker = record.decisionBlocker && record.checks.some(check =>
+    check.flag === record.decisionBlocker!.flag && check.finding === 'unknown' && !isReviewedApolloField(check))
+    ? record.decisionBlocker : undefined;
   const shorten = (value: string, limit: number) => {
     if (value.length <= limit) return value;
     const candidate = value.slice(0, limit);
@@ -1066,8 +1106,12 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     && record.gaps.length > 0 && record.gaps.every(gap => gap.startsWith('regulatory:')
       ? record.checks.some(check => check.flag === 'regulatory' && check.finding === 'unknown' && check.reviewedResidual && check.documentIndex !== null)
       : gap.startsWith('debt-maturities:') && reviewedDebtResidual);
-  const details = record.sources.length ? record.checks.map(check =>
-    `${check.flag === 'identity' && record.checks.some(item => item.flag === 'protocol') ? 'Netzwerk und Coin' : riskCheckLabels[check.flag]}: ${check.notApplicable ? 'nicht anwendbar' : (reviewedBitcoinConcentration(check) || check.reviewedResidual) ? 'geprüfte Restunsicherheit' : findings[check.finding]} (${shorten(check.reason, 400)})`) : [];
+  const details = record.sources.length ? record.checks.map(check => {
+    const reason = check.flag === 'currency' && isReviewedApolloField(check) && productTerms?.currencyHedged === false
+      ? `Die ${productTerms.shareClassCurrency}-Anteilsklasse ${productTerms.shareClass} ist nicht währungsgesichert. Die aktuelle Währungsverteilung der Anlagen und der Umfang möglicher Absicherungen auf Teilfondsebene sind offen.`
+      : check.reason;
+    return `${check.flag === 'identity' && record.checks.some(item => item.flag === 'protocol') ? 'Netzwerk und Coin' : riskCheckLabels[check.flag]}: ${check.notApplicable ? 'nicht anwendbar' : (isReviewedApolloField(check) || reviewedBitcoinConcentration(check) || check.reviewedResidual) ? 'geprüfte Restunsicherheit' : findings[check.finding]} (${shorten(reason, 400)})`;
+  }) : [];
   const metrics = record.metrics.map(metric =>
     `${metricLabels[metric.name] ?? metric.name}: ${metric.value} ${metric.unit}, Periode ${metric.period}`);
   const checkedUnknown = new Set(record.checks.filter(check => check.finding === 'unknown').map(check => check.flag));

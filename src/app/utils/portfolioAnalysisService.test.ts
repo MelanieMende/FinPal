@@ -17,6 +17,7 @@ import { riskChecksFor } from './assetRiskPolicy';
 import { PrimaryRiskResearch, type RiskDocumentSet } from './primaryRiskResearch';
 import { PortfolioResearchCache, RESEARCH_POLICY } from './portfolioResearchCache';
 import { buildResearchSecurities } from './portfolioResearch';
+import { RISK_REVIEW_DEFERRED_RATIONALE } from './analysisMessages';
 
 jest.mock('electron', () => ({ safeStorage: {
   isEncryptionAvailable: jest.fn(() => true),
@@ -109,6 +110,23 @@ function seedSavedAnalysis(input: PortfolioAnalysisRequest) {
   fs.writeFileSync(path.join(dir, 'portfolio-ai-last-analysis.json'), JSON.stringify({ version: 1, request: input, report: savedReport, snapshot: '' }));
   return savedReport;
 }
+
+it('clears a stale execution flag on a deferred saved recommendation and keeps a concrete reason', () => {
+  const report = seedSavedAnalysis(request);
+  const file = path.join(dir, 'portfolio-ai-last-analysis.json');
+  const writeReport = () => fs.writeFileSync(file, JSON.stringify({ version: 1, request, report, snapshot: '' }));
+  const recommendation = report.recommendations[0];
+  Object.assign(recommendation, { action: 'Prüfen', rationale: RISK_REVIEW_DEFERRED_RATIONALE,
+    executionBlocker: 'independent', plannedAmountEUR: null });
+  writeReport();
+  const service = new PortfolioAnalysisService(dir, jest.fn());
+  expect(service.getLastResult()?.report.recommendations[0]).toMatchObject({
+    action: 'Prüfen', rationale: RISK_REVIEW_DEFERRED_RATIONALE, executionBlocker: null, plannedAmountEUR: null,
+  });
+  recommendation.rationale = 'Die Ausführung erfordert eine Bestätigung des Rückgabefensters.';
+  writeReport();
+  expect(service.getLastResult()?.report.recommendations[0]?.executionBlocker).toBe('independent');
+});
 
 it('rejects individual analysis and risk review while newer primary documents are waiting to be loaded', async () => {
   seedSavedAnalysis(request);

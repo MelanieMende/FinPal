@@ -457,7 +457,8 @@ export class PortfolioAnalysisService {
   constructor(dataPath: string, private readonly requestFetch: typeof fetch = fetch, private readonly chatGptAuth?: ChatGptAuth,
     private readonly marketForecastProvider?: MarketForecastProvider,
     private readonly candidateMarketQuoteProvider?: CandidateMarketQuoteProvider,
-    private readonly deterministicResearchProvider?: DeterministicResearchProvider) {
+    private readonly deterministicResearchProvider?: DeterministicResearchProvider,
+    readBrokerInstrument?: (isin: string) => Promise<unknown>) {
     this.keyFile = path.join(dataPath, 'portfolio-ai-key.bin');
     this.filingsKeyFile = path.join(dataPath, 'portfolio-filings-key.bin');
     this.resultFile = path.join(dataPath, 'portfolio-ai-last-analysis.json');
@@ -466,7 +467,7 @@ export class PortfolioAnalysisService {
       Date.now, new TradeRepublicContractDocumentStore(dataPath), () => {
         if (!fs.existsSync(this.filingsKeyFile) || !safeStorage.isEncryptionAvailable()) return null;
         try { return safeStorage.decryptString(fs.readFileSync(this.filingsKeyFile)); } catch { return null; }
-      });
+      }, readBrokerInstrument);
     this.primaryRiskCache = new PrimaryRiskAssessmentCache(path.join(dataPath, 'portfolio-primary-risk-assessments.json'));
   }
   status() { return { hasApiKey: fs.existsSync(this.keyFile), hasFilingsKey: fs.existsSync(this.filingsKeyFile), secureStorageAvailable: safeStorage.isEncryptionAvailable(), model: DEFAULT_ANALYSIS_MODEL }; }
@@ -549,6 +550,11 @@ export class PortfolioAnalysisService {
       Object.assign(report, separateAnalysisMessages(report.infos, report.warnings));
       report.recommendations.forEach(rec => {
         if (rec.warnings?.some(isDescriptiveRiskInfo)) Object.assign(rec, separateAnalysisMessages(rec.infos, rec.warnings));
+        if (rec.action === 'Prüfen' && rec.rationale === RISK_REVIEW_DEFERRED_RATIONALE
+          && !report.fundamentalRisks?.some(risk => risk.key === String(rec.assetId) && risk.decisionBlocker)) {
+          rec.executionBlocker = null;
+          rec.orderRecommendation = null;
+        }
       });
       for (const candidate of report.newAssetRecommendations ?? []) {
         if (candidate.marketQuote && !validCandidateMarketQuote(candidate.marketQuote, candidate.isin.trim().toUpperCase())) delete candidate.marketQuote;
@@ -567,9 +573,10 @@ export class PortfolioAnalysisService {
               ?? this.primaryRiskResearch.cachedForSavedReview(position, risk.primaryDocuments);
             if (!set || primaryDocumentsFingerprint(set) !== risk.primaryDocumentsFingerprint) return risk;
             const record = this.primaryRiskCache.get(position, set);
-            if (!record || new Date(record.checkedAt).toISOString() !== risk.primaryDocumentsCheckedAt
-              || !(record.documentNotes?.length || record.checks.some(check => check.notApplicable) || record.reviewedCachedReports)) return risk;
+            if (!record || new Date(record.checkedAt).toISOString() !== risk.primaryDocumentsCheckedAt) return risk;
             const updated = riskForModel(record);
+            if (!(record.documentNotes?.length || record.checks.some(check => check.notApplicable) || record.reviewedCachedReports
+              || updated.decisionReadiness === 'reviewed-uncertainty')) return risk;
             if (JSON.stringify(updated.materialRisks) !== JSON.stringify(risk.materialRisks)
               || JSON.stringify(updated.decisionBlocker ?? null) !== JSON.stringify(risk.decisionBlocker ?? null)) return risk;
             return { ...risk, rationale: updated.rationale, ...(updated.decisionReadiness ? { decisionReadiness: updated.decisionReadiness } : {}) };
@@ -911,6 +918,7 @@ export class PortfolioAnalysisService {
       const previousRisk = previous.report.fundamentalRisks?.find(item => item.key === updatedRisk.key);
       const changed = !previousRisk || previousRisk.status !== updatedRisk.status
         || previousRisk.decisionReadiness !== updatedRisk.decisionReadiness
+        || JSON.stringify(previousRisk.decisionBlocker) !== JSON.stringify(updatedRisk.decisionBlocker)
         || JSON.stringify(previousRisk.materialRisks) !== JSON.stringify(updatedRisk.materialRisks)
         || previousRisk.rationale !== updatedRisk.rationale;
       const recommendations = previous.report.recommendations.map(rec => {
@@ -919,6 +927,7 @@ export class PortfolioAnalysisService {
           executionBlocker: 'independent' as const, orderRecommendation: null,
           rationale: `Konkreter Datenblocker: ${updatedRisk.decisionBlocker.reason}` };
         return !changed ? rec : { ...rec, action: 'Prüfen' as const, plannedAmountEUR: null,
+          executionBlocker: null, orderRecommendation: null,
           rationale: RISK_REVIEW_DEFERRED_RATIONALE,
           warnings: [...new Set([...(rec.warnings ?? []), RISK_REVIEW_RECOMMENDATION_DEFERRED])] };
       });

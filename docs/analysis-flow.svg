@@ -98,9 +98,9 @@
   <text x="850" y="747" class="edge-label">Ja</text>
   <rect x="780" y="862" width="360" height="82" rx="14" class="research"/>
   <text x="960" y="881" text-anchor="middle" class="node-title">Aktualität neu prüfen</text>
-  <text x="960" y="898" text-anchor="middle" class="node-text">SEC / FinancialFilings / Fondsanbieter</text>
-  <text x="960" y="915" text-anchor="middle" class="small">Periodenabgleich: begrenzte Abdeckung sichtbar</text>
-  <text x="960" y="932" text-anchor="middle" class="small">Kein erneuter Auftrag bis zur Fälligkeit</text>
+  <text x="960" y="898" text-anchor="middle" class="small">SEC / FinancialFilings / Fondsanbieter</text>
+  <text x="960" y="915" text-anchor="middle" class="small">Broker-KID: öffentlich abrufen, ISIN und Hash prüfen</text>
+  <text x="960" y="932" text-anchor="middle" class="small">PDF fehlt: Instrumentdaten mit Sitzung abfragen</text>
   <path d="M960 944 V1020 H755" class="edge"/>
 
   <polygon points="600,965 755,1020 600,1075 445,1020" class="decision"/>
@@ -114,8 +114,8 @@
   <rect x="390" y="1112" width="420" height="90" rx="14" class="research"/>
   <text x="600" y="1145" text-anchor="middle" class="node-title">Primärberichte laden / Cache anzeigen</text>
   <path d="M410 1158 H790" stroke="#c4b5fd" stroke-width="1.5"/>
-  <text x="600" y="1175" text-anchor="middle" class="small">Emittent und Periode prüfen; Fälligkeiten extrahieren</text>
-  <text x="600" y="1192" text-anchor="middle" class="small">Gesamtanalyse: bei Ladefehler anhalten</text>
+  <text x="600" y="1175" text-anchor="middle" class="small">Identität und Periode prüfen; veraltete Auszüge erneuern</text>
+  <text x="600" y="1192" text-anchor="middle" class="small">Belege für Fälligkeiten und KID-Kostentabellen extrahieren</text>
 
   <path d="M600 1202 V1250" class="edge"/>
   <g transform="translate(0 110)">
@@ -138,7 +138,7 @@
   <text x="1116" y="1308" text-anchor="middle" class="ai-badge-text">KI</text>
   <text x="995" y="1326" text-anchor="middle" class="node-title">Gezielt nachprüfen</text>
   <text x="995" y="1350" text-anchor="middle" class="node-text">Offene Punkte mit Textstellen nachprüfen</text>
-  <text x="995" y="1374" text-anchor="middle" class="small">Textbeleg mit nahem Kontext prüfen</text>
+  <text x="995" y="1374" text-anchor="middle" class="small">Kontext prüfen; belegte KID-Kosten übernehmen</text>
   <path d="M600 1402 V1452" class="connector"/>
   <text x="620" y="1432" class="edge-label">Nein</text>
   <path d="M995 1396 V1452 H600" class="connector"/>
@@ -160,9 +160,9 @@
   <path d="M600 1390 V1420" class="edge"/>
   <rect x="430" y="1422" width="340" height="118" rx="14" class="warning"/>
   <text x="600" y="1453" text-anchor="middle" class="node-title">Restunsicherheit</text>
-  <text x="600" y="1480" text-anchor="middle" class="node-text">Ältere Cacheberichte: Stand offenlegen</text>
-  <text x="600" y="1505" text-anchor="middle" class="node-text">als geprüfte Restunsicherheit dokumentieren</text>
-  <text x="600" y="1530" text-anchor="middle" class="small">Kein automatischer Blocker</text>
+  <text x="600" y="1480" text-anchor="middle" class="node-text">Währungsabsicherung der Klasse einordnen</text>
+  <text x="600" y="1505" text-anchor="middle" class="small">Offener NAV / Währungsmix: Empfehlung möglich</text>
+  <text x="600" y="1530" text-anchor="middle" class="small">Handelsbetrag und Ausführung separat prüfen</text>
 
   <path d="M790 1320 H980 V1420" class="edge"/>
   <text x="875" y="1307" class="edge-label">Datenlücke</text>
@@ -298,8 +298,8 @@
   <path d="M1140 903 H1230" class="manual-link"/>
   <rect x="1230" y="862" width="400" height="84" rx="12" class="manual"/>
   <text x="1250" y="892" class="node-title">Aktualität prüfen</text>
-  <text x="1250" y="915" class="small">Berichtsverzeichnis für ein Asset abgleichen;</text>
-  <text x="1250" y="935" class="small">Berichte und Risiken nicht neu auswerten</text>
+  <text x="1250" y="915" class="small">Berichtsverzeichnis oder Basisinformationsblatt</text>
+  <text x="1250" y="935" class="small">für ein Asset abgleichen; Risikobefund behalten</text>
 
   <path d="M810 1157 H1230" class="manual-link"/>
   <rect x="1230" y="1112" width="400" height="90" rx="12" class="manual"/>
@@ -310,8 +310,8 @@
   <path d="M810 1293 H1230" class="manual-link"/>
   <rect x="1230" y="1250" width="400" height="90" rx="12" class="manual"/>
   <text x="1250" y="1280" class="node-title">Risiken prüfen / neu prüfen</text>
-  <text x="1250" y="1303" class="small">Ein Asset inhaltlich prüfen; ggf. laden</text>
-  <text x="1250" y="1326" class="small">und bei Bedarf gezielt nachprüfen</text>
+  <text x="1250" y="1303" class="small">Risiken prüfen; konkreten Datenblocker ausweisen</text>
+  <text x="1250" y="1326" class="small">Befund geändert: Empfehlung neu berechnen</text>
 
   <path d="M810 2020 H1230" class="manual-link"/>
   <rect x="1230" y="1970" width="400" height="100" rx="12" class="manual"/>

@@ -458,6 +458,27 @@ it('accepts French PRIIPs evidence for the exact Apollo ELTIF share class', () =
       'Kein datiertes aktuelles Primärdokument zur exakten Instrumentkennung gefunden.'] };
   expect(riskForModel(reviewed)).toMatchObject({ decisionReadiness: 'reviewed-uncertainty', materialRisks: [],
     structuralRisks: ['costs', 'liquidity', 'structure'] });
+  const germanReview = {
+    ...reviewed,
+    sources: [{ title: 'Basisinformationsblatt der Klasse A2 UNH', url: `https://assets.traderepublic.com/files/kids/PRIIPSEU_${apollo.isin}_de_DE.pdf` }],
+    gaps: reviewed.gaps.slice(0, 2),
+    decisionBlocker: { flag: 'valuation' as const, reason: 'Es fehlt der offizielle NAV mit Stichtag.' },
+  };
+  const result = riskForModel(germanReview);
+  expect(result.decisionReadiness).toBe('reviewed-uncertainty');
+  expect(result.decisionBlocker).toBeUndefined();
+  expect(result.rationale).toContain('Bewertung und Stichtag: geprüfte Restunsicherheit');
+  expect(result.rationale).toContain('Währungsrisiko: geprüfte Restunsicherheit');
+  expect(result.rationale).toContain('Die EUR-Anteilsklasse A2 UNH ist nicht währungsgesichert.');
+  expect(result.rationale).toContain('der Umfang möglicher Absicherungen auf Teilfondsebene sind offen.');
+  const otherBlocker = { flag: 'liquidity' as const, reason: 'Es fehlt ein Nachweis zum Rückgaberecht.' };
+  const incompleteGermanReview = riskForModel({
+    ...germanReview, decisionBlocker: otherBlocker,
+    checks: germanReview.checks.map(check => check.flag === otherBlocker.flag ? { ...check, finding: 'unknown' } : check),
+    gaps: [...germanReview.gaps, 'liquidity: Rückgaberecht nicht belegt.'],
+  });
+  expect(incompleteGermanReview.decisionReadiness).toBeUndefined();
+  expect(incompleteGermanReview.decisionBlocker).toEqual(otherBlocker);
 });
 
 it('records QDVE sector concentration and secondary-market access from its current issuer documents', () => {

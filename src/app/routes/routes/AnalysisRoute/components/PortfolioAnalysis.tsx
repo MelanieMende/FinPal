@@ -34,17 +34,26 @@ const stageLabels: Record<PortfolioAnalysisProgress['stage'], string> = {
   preparing: 'KI-Verbindung wird vorbereitet',
   research: 'Online-Recherche wird ausgeführt',
   'ai-research': 'KI recherchiert fehlende Quellen im Web',
-  'risk-review': 'Gespeicherte Berichte und Risikobefunde werden abgeglichen',
+  'risk-review': 'Risikoprüfung',
   analysis: 'Portfolio und Empfehlungen werden analysiert',
   retrying: 'Unterbrochene KI-Anfrage wird einmal erneut versucht',
   correcting: 'Empfehlungen werden korrigiert und erneut geprüft',
   validating: 'Antwort und Quellen werden geprüft',
 };
 const logRiskSteps: Record<NonNullable<PortfolioAnalysisProgress['activeRiskStep']>, string> = {
-  documents: 'Primärberichte werden abgeglichen', 'sec-discovery': 'SEC-Einreichungen werden gesucht',
-  download: 'Primärbericht wird heruntergeladen', 'pdf-parse': 'PDF-Text wird extrahiert',
-  'risk-excerpt': 'Bericht wird nach Risikohinweisen durchsucht', assessment: 'Dokumentinhalt wird ausgewertet',
+  'freshness-needed': 'Aktualitätsprüfung notwendig?',
+  'freshness-check': 'Aktualität neu prüfen',
+  'report-version': 'Neue Berichtsversion verfügbar?',
+  'saved-review': 'Berichte geladen und ausgewertet?',
+  documents: 'Primärberichte laden / Cache anzeigen',
+  'sec-discovery': 'Primärberichte suchen (SEC-Einreichungen)',
+  download: 'Primärbericht herunterladen',
+  'pdf-parse': 'PDF-Text extrahieren',
+  'risk-excerpt': 'Bericht nach Risikohinweisen durchsuchen',
+  assessment: 'Primärbelege und Risiken auswerten',
+  'follow-up': 'Gezielt nachprüfen',
   reuse: 'Gespeicherter Risikobefund wird wiederverwendet',
+  result: 'Prüfergebnis',
 };
 interface AssetReloadStatus {
   message: string;
@@ -68,13 +77,7 @@ function assetReloadStatus(progress: PortfolioAnalysisProgress | null, targetAss
       refreshingPrice: false, refreshingForecast: false, refreshingResearch: progress.activeAssetId === assetId || !researchReusable, refreshingRisk: false };
     case 'ai-research': return { message: 'Fehlende Quellen werden mit KI recherchiert', refreshingPrice: false, refreshingForecast: false, refreshingResearch: true, refreshingRisk: false };
     case 'risk-review': return { message: progress.activeAssetId === assetId
-      ? progress.activeRiskStep === 'reuse' ? 'Gespeicherte Risikoprüfung wird wiederverwendet'
-        : progress.activeRiskStep === 'assessment' ? 'Dokumenttext wird auf Gewinn, Marge, Liquidität, Fälligkeiten und weitere Risiken geprüft'
-        : progress.activeRiskStep === 'sec-discovery' ? 'SEC-Einreichungen werden abgefragt'
-          : progress.activeRiskStep === 'download' ? 'Primärbericht wird heruntergeladen'
-            : progress.activeRiskStep === 'pdf-parse' ? 'PDF-Text wird extrahiert'
-              : progress.activeRiskStep === 'risk-excerpt' ? 'SEC-Bericht wird bereinigt und nach Risikohinweisen durchsucht'
-              : progress.documentsRefreshForced ? 'Aktuelle Primärberichte werden neu geladen' : 'Gültige Primärberichte werden wiederverwendet oder auf Aktualität geprüft'
+      ? progress.activeRiskStep ? logRiskSteps[progress.activeRiskStep] ?? stageLabels['risk-review'] : stageLabels['risk-review']
       : progress.reusedRiskAssetIds?.includes(assetId) ? 'Gespeicherte Risikoprüfung wird wiederverwendet'
         : progress.completedRiskAssetIds?.includes(assetId) ? 'Prüfung abgeschlossen; Befund oder Datenlücke gespeichert' : 'Risikoprüfung steht noch aus',
       refreshingPrice: false, refreshingForecast: false, refreshingResearch: false,
@@ -848,17 +851,12 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         <div>
           {analysisState.targetAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Einzelanalyse: {assets.find(asset => asset.ID === analysisState.targetAssetId)?.name || `Asset ${analysisState.targetAssetId}`}</p>}
           {progress.stage === 'prices' && progress.activeAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Kurs wird aktualisiert: {assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`}</p>}
-          {progress.activeCandidateName && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Neue Kaufidee: {progress.activeCandidateName} · {progress.activeRiskStep === 'reuse' ? 'Gespeicherte Risikoprüfung wird wiederverwendet' : progress.activeRiskStep === 'assessment' ? 'Dokumentinhalt wird geprüft' : progress.activeRiskStep === 'sec-discovery' ? 'SEC-Einreichungen werden abgefragt' : progress.activeRiskStep === 'pdf-parse' ? 'PDF-Text wird extrahiert' : progress.activeRiskStep === 'risk-excerpt' ? 'SEC-Bericht wird bereinigt' : progress.activeRiskStep === 'download' ? 'Primärbericht wird heruntergeladen' : 'Primärdokumente werden geladen'}</p>}
           {analysisState.targetAssetId != null && <p className="mt-0 mb-1 text-xs text-gray-400">Erfolgreiche Online-Suchdaten je Asset werden 24 Stunden wiederverwendet, auch aus einer Gesamtanalyse. Bestände, Kurse und Anlageprofil werden bei jeder Empfehlung neu ausgewertet.</p>}
-          <p role="status" className="m-0 text-sm text-indigo-200">{progress.stage === 'risk-review' && progress.activeRiskStep === 'reuse'
-            ? 'Gespeicherter Risikobefund wird wiederverwendet' : stageLabels[progress.stage]}{progress.researchTotal ? ` · ${progress.researchCompleted ?? 0}/${progress.researchTotal} ${progress.stage === 'prices' ? 'Kurse' : progress.stage === 'ai-research' ? 'Gruppen' : 'Assets'} abgeschlossen` : ''}</p>
-          {progress.stage === 'risk-review' && progress.activeAssetId != null && <p className="mt-1 mb-0 text-xs text-sky-200">
-            Aktuell: {assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`} · {progress.activeRiskStep === 'reuse'
-              ? 'Gespeicherte Risikoprüfung wird wiederverwendet' : progress.activeRiskStep === 'assessment'
-              ? 'Berichte werden inhaltlich ausgewertet' : progress.activeRiskStep === 'sec-discovery' ? 'SEC-Einreichungen werden abgefragt'
-                : progress.activeRiskStep === 'pdf-parse' ? 'PDF-Text wird extrahiert'
-                  : progress.activeRiskStep === 'download' ? 'Primärbericht wird heruntergeladen'
-                    : progress.activeRiskStep === 'risk-excerpt' ? 'SEC-Bericht wird bereinigt und durchsucht' : 'Primärberichte werden abgeglichen'}
+          <p role="status" className="m-0 text-sm text-indigo-200">{stageLabels[progress.stage]}{progress.researchTotal ? ` · ${progress.researchCompleted ?? 0}/${progress.researchTotal} ${progress.stage === 'prices' ? 'Kurse' : progress.stage === 'ai-research' ? 'Gruppen' : progress.activeCandidateName ? 'Kaufideen' : 'Assets'} abgeschlossen` : ''}</p>
+          {progress.stage === 'risk-review' && progress.activeRiskStep && <p className="mt-1 mb-0 break-words text-xs text-sky-200">
+            {progress.activeCandidateName ? `Kaufidee ${progress.activeCandidateName} · ` : progress.activeAssetId != null
+              ? `${assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`} · ` : ''}
+            {logRiskSteps[progress.activeRiskStep] ?? stageLabels['risk-review']}
           </p>}
           <p className="mt-1 mb-0 text-xs text-gray-300">Laufzeit: {duration(Math.max(0, Math.floor((now - startedAt) / 1000)))} · Letzte Rückmeldung vor {Math.max(0, Math.floor((now - progress.lastActivityAt) / 1000))} s</p>
           <p className="mt-1 mb-0 text-xs text-gray-400">Online-Suche und Analyse können mehrere Minuten dauern. Zeitlimit: {ANALYSIS_TIMEOUT_MS / 60000} Minuten. Suchdaten werden 24 Stunden wiederverwendet. Die inhaltliche Prüfung neuer Primärberichte und die Portfolio-Auswertung verbrauchen KI-Kontingent; gespeicherte Prüfungen unveränderter Berichte nicht.</p>
@@ -873,8 +871,23 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
           <ol aria-label="Analyseprotokoll" className="m-0 max-h-80 min-w-0 space-y-1 overflow-auto pl-5">
             {analysisState.log.entries.map((entry, index) => {
               const event = entry.progress;
-              const label = entry.message ?? (event ? `${event.stage === 'research' && event.logDetail && event.activeAssetId !== undefined ? stageLabels.research : event.logDetail ?? stageLabels[event.stage] ?? 'Analyseschritt'}${event.activeCandidateName ? ` · ${event.activeCandidateName}` : entry.assetName ? ` · ${entry.assetName}` : event.activeAssetId !== undefined ? ` · Asset ${event.activeAssetId}` : ''}${event.stage === 'research' && event.logDetail && event.activeAssetId !== undefined ? ` · ${event.logDetail}` : ''}${event.activeRiskStep ? ` · ${logRiskSteps[event.activeRiskStep] ?? event.activeRiskStep}` : ''}${event.researchTotal ? ` · ${event.researchCompleted ?? 0}/${event.researchTotal} abgeschlossen` : ''}` : 'Analyseschritt');
-              return <li key={index} className="break-words"><time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString('de-DE')}</time> · {label}</li>;
+              const subject = event?.activeCandidateName ? `Kaufidee ${event.activeCandidateName}`
+                : entry.assetName ?? (event?.activeAssetId !== undefined ? `Asset ${event.activeAssetId}` : undefined);
+              const step = event?.activeRiskStep ? logRiskSteps[event.activeRiskStep] : undefined;
+              return <li key={index} className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 border-b border-white/10 py-1.5 last:border-0">
+                <time className="tabular-nums text-gray-400" dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString('de-DE')}</time>
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                  {event ? <>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-400">
+                      <span>{stageLabels[event.stage] ?? 'Analyse'}</span>
+                      {subject && <span className="font-semibold text-indigo-200">{subject}</span>}
+                      {!!event.researchTotal && <span className="tabular-nums">{event.researchCompleted ?? 0}/{event.researchTotal} {event.activeCandidateName ? 'Kaufideen' : event.stage === 'ai-research' ? 'Gruppen' : event.stage === 'prices' ? 'Kurse' : 'Assets'} abgeschlossen</span>}
+                    </div>
+                    {step && <div className="font-semibold">{step}</div>}
+                    {event.logDetail && <div>{event.logDetail}</div>}
+                  </> : entry.message ?? 'Analyseschritt'}
+                </div>
+              </li>;
             })}
           </ol>
         </details>}

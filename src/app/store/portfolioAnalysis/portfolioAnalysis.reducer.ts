@@ -241,7 +241,7 @@ const slice = createSlice({
       state.targetAssetId = action.meta.arg.asset.id;
       state.restoreBlocked = true;
       state.startedAt = Date.now();
-      state.progress = { stage: 'risk-review', activeAssetId: action.meta.arg.asset.id, activeRiskStep: 'documents', lastActivityAt: state.startedAt };
+      state.progress = { stage: 'risk-review', activeAssetId: action.meta.arg.asset.id, activeRiskStep: action.meta.arg.documentsOnly ? 'documents' : 'freshness-needed', lastActivityAt: state.startedAt };
       state.requestId = action.meta.requestId;
       state.error = null;
     })

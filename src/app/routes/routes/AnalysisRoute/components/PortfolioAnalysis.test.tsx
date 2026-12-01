@@ -208,11 +208,20 @@ it('shows the running analysis log and restores the last log after a restart', a
     store.dispatch(analyzePortfolio.pending('log-run', { request, snapshot: '' }));
     store.dispatch(analysisProgressReceived({ requestId: 'log-run', progress: { stage: 'research', activeAssetId: 1, logDetail: 'Recherche abgeschlossen: 2 Quellen gefunden.', researchCompleted: 1, researchTotal: 2, lastActivityAt: Date.now() } }));
     store.dispatch(analysisProgressReceived({ requestId: 'log-run', progress: { stage: 'research', logDetail: 'Online-Recherche wurde ausgeführt', researchCompleted: 2, researchTotal: 2, lastActivityAt: Date.now() } }));
+    store.dispatch(analysisProgressReceived({ requestId: 'log-run', progress: { stage: 'risk-review', activeAssetId: 1, activeRiskStep: 'saved-review', researchCompleted: 0, researchTotal: 2, lastActivityAt: Date.now() } }));
   });
   expect(screen.getByText('Protokoll der laufenden Analyse')).toBeInTheDocument();
   expect(screen.getByText('Protokoll der laufenden Analyse').closest('details')).toHaveAttribute('open');
-  expect(screen.getByRole('list', { name: 'Analyseprotokoll' })).toHaveTextContent('Online-Recherche wird ausgeführt · Stock Asset · Recherche abgeschlossen: 2 Quellen gefunden. · 1/2 abgeschlossen');
-  expect(screen.getByRole('list', { name: 'Analyseprotokoll' })).toHaveTextContent('Online-Recherche wurde ausgeführt · 2/2 abgeschlossen');
+  const log = within(screen.getByRole('list', { name: 'Analyseprotokoll' }));
+  const researchRow = within(log.getByText('Recherche abgeschlossen: 2 Quellen gefunden.').closest('li')!);
+  expect(researchRow.getByText('Online-Recherche wird ausgeführt')).toBeInTheDocument();
+  expect(researchRow.getByText('Stock Asset')).toBeInTheDocument();
+  expect(researchRow.getByText('1/2 Assets abgeschlossen')).toBeInTheDocument();
+  expect(log.getByText('Online-Recherche wurde ausgeführt').closest('li')).toHaveTextContent('2/2 Assets abgeschlossen');
+  const riskRow = within(log.getByText('Berichte geladen und ausgewertet?').closest('li')!);
+  expect(riskRow.getByText('Risikoprüfung')).toBeInTheDocument();
+  expect(riskRow.getByText('Stock Asset')).toBeInTheDocument();
+  expect(riskRow.getByText('0/2 Assets abgeschlossen')).toBeInTheDocument();
   fireEvent.click(screen.getByText('Protokoll der laufenden Analyse'));
   expect(screen.getByText('Protokoll der laufenden Analyse').closest('details')).not.toHaveAttribute('open');
   expect(localStorage.getItem(ANALYSIS_LOG_KEY)).toContain('Recherche abgeschlossen');
@@ -913,12 +922,12 @@ it('keeps the asset card visible while refreshing only its primary risk assessme
   fireEvent.click(refreshRiskButton);
   expect(window.API.refreshPortfolioPrimaryRisk).toHaveBeenCalledWith(expect.objectContaining({ id: 1, type: 'Stock' }),
     expect.objectContaining({ assets: expect.any(Array), taxResidencies: expect.any(Array) }), false, 'low');
-  expect(screen.getAllByText('Stock Asset')).toHaveLength(2);
-  expect(screen.getByTestId('asset-risk-loading-1')).toHaveTextContent('Gültige Primärberichte werden wiederverwendet oder auf Aktualität geprüft');
+  expect(screen.getByRole('button', { name: 'Unternehmens- und Produktrisiken für Asset 1 prüfen' })).toBeVisible();
+  expect(screen.getByTestId('asset-risk-loading-1')).toHaveTextContent('Aktualitätsprüfung notwendig?');
   expect(screen.queryByTestId('asset-reload-status-2')).not.toBeInTheDocument();
   await act(async () => { finish(response); });
   expect(window.API.analyzePortfolio).not.toHaveBeenCalled();
-  expect(screen.getAllByText('Stock Asset')).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Unternehmens- und Produktrisiken für Asset 1 prüfen' })).toBeVisible();
 });
 
 it('refreshes online research for one asset without starting a new AI analysis', async () => {
@@ -1010,8 +1019,8 @@ it('keeps asset recommendation cards visible during a full rerun and labels the 
   expect(screen.getByTestId('asset-research-loading-2')).toHaveTextContent('Onlinequellen werden gesucht');
   act(() => progressCallback({ stage: 'risk-review', activeAssetId: 1, activeRiskStep: 'assessment',
     completedRiskAssetIds: [], reusedRiskAssetIds: [], researchCompleted: 0, researchTotal: 1, lastActivityAt: Date.now() }));
-  expect(screen.getByText(/Berichte werden inhaltlich ausgewertet/)).toBeInTheDocument();
-  expect(screen.getByText(/0\/1 Assets abgeschlossen/)).toBeInTheDocument();
+  expect(screen.getAllByText(/Primärbelege und Risiken auswerten/).length).toBeGreaterThan(0);
+  expect(within(screen.getByLabelText('Laufende Analyse')).getByRole('status')).toHaveTextContent('0/1 Assets abgeschlossen');
   act(() => progressCallback({ stage: 'risk-review', activeAssetId: 1, activeRiskStep: 'reuse',
     completedRiskAssetIds: [], reusedRiskAssetIds: [1], researchCompleted: 0, researchTotal: 1, lastActivityAt: Date.now() }));
   expect(screen.getAllByText(/Gespeicherter Risikobefund wird wiederverwendet/).length).toBeGreaterThan(0);

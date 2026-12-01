@@ -341,6 +341,10 @@ export function validateAnalysisResult(value: unknown, request: PortfolioAnalysi
   return { summary: result.summary, ...separateAnalysisMessages(result.infos, warnings), recommendations, newAssetRecommendations };
 }
 
+function riskReviewResult(record: PrimaryRiskRecord): string {
+  return record.status === 'assessed' ? 'Risikoprüfung inhaltlich abgeschlossen.' : 'Risikoprüfung mit offenen Angaben gespeichert.';
+}
+
 export class PortfolioAnalysisService {
   private readonly keyFile: string;
   private readonly filingsKeyFile: string;
@@ -612,7 +616,7 @@ export class PortfolioAnalysisService {
 
   private async recoverRiskAssessment(position: import('./portfolioAnalysis').AnalysisPosition, set: RiskDocumentSet, record: PrimaryRiskRecord,
     key: string, model: string, provider: 'chatgpt' | 'api', effort: import('./portfolioAnalysis').ReasoningEffort | undefined,
-    signal: AbortSignal, onActivity: () => void, onRetry: () => void): Promise<PrimaryRiskRecord> {
+    signal: AbortSignal, onActivity: () => void, onRetry: () => void, onFollowUp: () => void): Promise<PrimaryRiskRecord> {
     const invalidChecks = record.checks.filter(check => check.finding === 'unknown'
       && (check.reason === 'Kein überprüfbarer Befund mit Textstelle.' || check.flag === 'regulatory'
         && set.documents.some(document => /detained shipments|withhold release order|countervailing duties/i.test(document.excerpt)))).map(check => check.flag);
@@ -623,6 +627,7 @@ export class PortfolioAnalysisService {
     const missingMargin = position.type === 'Stock' && !record.metrics.some(metric => metric.name === 'operating-margin')
       && set.documents.some(document => /\b(?:operating (?:income |loss )?margin|EBIT margin)\b[\s\S]{0,80}\d[\d.,]*\s*(?:%|percent)/i.test(document.excerpt));
     if (!invalidChecks.length && !missingIncome && !missingMargin && !missingMaturities) return record;
+    onFollowUp();
     try {
       const correction = await this.response(key, model, provider, effort, {
         instructions: `${riskReviewInstructions(position)} Prüfe die genannten offenen Felder gezielt erneut. evidenceCandidates sind Suchhilfen, keine fertigen Befunde: Beurteile ihre Bedeutung im Dokumentkontext und wähle gegebenenfalls eine zusammenhängende wörtliche Teilstelle mit höchstens 400 Zeichen, dem passenden Suchbegriff und dem richtigen Dokumentindex. Nenne bei weiterhin offenen Feldern den konkreten Grund. Erfasse fehlende Kennzahlen nur mit Zahl, Einheit, Zeitraum und wörtlichem Beleg. Negative Tabellenwerte in Klammern sind negative Zahlen. Bei explizitem Nettoverlust oder operativer Verlustmarge erfasse den genannten Betrag mit negativem Vorzeichen. Prüfe bei regulatorischen Risiken berichtete Maßnahmen und deren tatsächliche Wirkung getrennt von möglichen Folgen. Verwechsle Kreditrahmen nicht mit abgerufenen Schulden oder sonstigen Verpflichtungen. Wenn nicht eindeutig, lasse die Angabe offen.`,
@@ -844,14 +849,16 @@ export class PortfolioAnalysisService {
       reusedRiskAssetIds: [], lastActivityAt: Date.now(),
     });
     try {
-      progress(reusedDocuments ? 'assessment' : 'documents');
+      progress(reusedDocuments ? 'saved-review' : 'documents');
       const set = reusedDocuments ?? await this.primaryRiskResearch.collect(position, controller.signal, previous.report.sources, documentsOnly,
         step => progress(step));
       const loadedSources = set.documents.map(document => document.source);
       const loadedPublication = this.primaryRiskResearch.publicationStatus(position, loadedSources);
       if (loadedSources.length && loadedPublication.freshnessSupported && loadedPublication.freshnessDue) {
+        progress('freshness-check');
         try {
           await this.primaryRiskResearch.checkPublicationFreshness(position, loadedSources);
+          progress('report-version');
         } catch (error) {
           if (controller.signal.aborted) throw controller.signal.reason;
           // The failed check is recorded separately; keep successfully loaded documents.
@@ -913,7 +920,7 @@ export class PortfolioAnalysisService {
         assessment = JSON.parse(responseText(evidence, 'analysis'));
         record = validateRiskAssessment(position, set, assessment);
         record = await this.recoverRiskAssessment(position, set, record, key, model, savedRequest.provider,
-          reasoningEffort ?? savedRequest.reasoningEffort, controller.signal, () => progress('assessment'), () => progress('assessment'));
+          reasoningEffort ?? savedRequest.reasoningEffort, controller.signal, () => progress('follow-up'), () => progress('follow-up'), () => progress('follow-up'));
       }
       record ??= validateRiskAssessment(position, set, assessment);
       this.primaryRiskCache.set(record);
@@ -983,11 +990,11 @@ export class PortfolioAnalysisService {
     let activeCandidateName: string | undefined;
     const completedRiskAssetIds: number[] = [];
     const reusedRiskAssetIds: number[] = [];
-    const notify = (force = false) => {
+    const notify = (force = false, logDetail?: string) => {
       const now = Date.now();
       if (force || now - lastSentAt >= 1000) {
         lastSentAt = now;
-        onProgress?.({ stage, lastActivityAt: now,
+        onProgress?.({ stage, lastActivityAt: now, ...(logDetail ? { logDetail } : {}),
           ...((stage === 'research' || stage === 'ai-research' || stage === 'risk-review') && researchTotal > 0 ? { researchCompleted, researchTotal } : {}),
           ...((stage === 'research' || stage === 'risk-review') && activeAssetId !== undefined ? { activeAssetId } : {}),
           ...(stage === 'risk-review' ? { completedRiskAssetIds: [...completedRiskAssetIds], reusedRiskAssetIds: [...reusedRiskAssetIds],
@@ -1151,8 +1158,6 @@ export class PortfolioAnalysisService {
       if (researchTotal) { stage = 'risk-review'; notify(true); }
       for (const [positionIndex, position] of riskPositions.entries()) {
         activeAssetId = position.id;
-        activeRiskStep = 'documents';
-        notify(true);
         const sourceHints = this.researchCache.findForSecurity(securities[positionIndex], true)?.sources ?? [];
         const savedPosition = savedPublicationRequest?.positions.find(item => item.id === position.id && item.type === position.type
           && item.isin.trim().toUpperCase() === position.isin.trim().toUpperCase()
@@ -1162,21 +1167,36 @@ export class PortfolioAnalysisService {
           : savedPosition ? savedForPublication?.report.fundamentalRisks?.find(risk => risk.key === String(position.id))?.primaryDocuments ?? [] : [];
         let publication = this.primaryRiskResearch.publicationStatus(position, savedSources);
         let publicationFailed = false;
-        if (savedSources.length && publication.freshnessSupported && publication.freshnessDue) {
+        const freshnessCheckNeeded = savedSources.length > 0 && publication.freshnessSupported && publication.freshnessDue;
+        activeRiskStep = 'freshness-needed';
+        notify(true, freshnessCheckNeeded ? 'Ja' : !savedSources.length ? 'Noch keine gespeicherten Berichte vorhanden.'
+          : !publication.freshnessSupported ? 'Für diese Berichte ist kein Aktualitätsabgleich verfügbar.' : 'Nein');
+        if (freshnessCheckNeeded) {
+          activeRiskStep = 'freshness-check';
+          notify(true);
           try {
             publication = await this.primaryRiskResearch.checkPublicationFreshness(position, savedSources);
-            logEvent(publication.newerReportAvailable ? 'Aktualität geprüft: Neue Berichte verfügbar.' : 'Aktualität geprüft: Keine neueren Berichte gefunden.', position.id);
+            activeRiskStep = 'report-version';
+            notify(true, publication.newerReportAvailable ? 'Aktualität geprüft: Neue Berichte verfügbar.' : 'Aktualität geprüft: Keine neueren Berichte gefunden.');
           } catch {
             if (controller.signal.aborted) throw controller.signal.reason;
             publicationFailed = true;
-            logEvent('Aktualität konnte nicht zuverlässig geprüft werden.', position.id);
+            notify(true, 'Aktualität konnte nicht zuverlässig geprüft werden.');
           }
         }
         const reportsNeedReload = publication.newerReportAvailable;
         if (reportsNeedReload && request.targetAssetId !== undefined)
           throw new Error(`${position.name}: Neue oder geänderte Primärberichte sind verfügbar. Bitte zuerst „Berichte neu laden“ auswählen.`);
+        if (!reportsNeedReload) {
+          activeRiskStep = 'saved-review';
+          notify(true);
+        }
         const reusable = publication.publicationCheckVerified && !publication.newerReportAvailable
           ? this.primaryRiskResearch.reuseCached(position, savedSources) : null;
+        if (!reusable) {
+          activeRiskStep = 'documents';
+          notify(true);
+        }
         const set = reusable ?? await this.primaryRiskResearch.collect(position, controller.signal, sourceHints, reportsNeedReload, step => {
           activeRiskStep = step; notify(true);
         });
@@ -1184,21 +1204,25 @@ export class PortfolioAnalysisService {
         const currentPublication = this.primaryRiskResearch.publicationStatus(position, currentSources);
         let newlyDiscoveredReports = false;
         if (!publicationFailed && currentSources.length && currentPublication.freshnessSupported && (currentPublication.freshnessDue || reportsNeedReload)) {
+          activeRiskStep = 'freshness-check';
+          notify(true);
           try {
             const checked = await this.primaryRiskResearch.checkPublicationFreshness(position, currentSources);
-            logEvent(checked.newerReportAvailable ? 'Aktualität geprüft: Neue Berichte verfügbar.' : 'Aktualität geprüft: Keine neueren Berichte gefunden.', position.id);
+            activeRiskStep = 'report-version';
+            notify(true, checked.newerReportAvailable ? 'Aktualität geprüft: Neue Berichte verfügbar.' : 'Aktualität geprüft: Keine neueren Berichte gefunden.');
             newlyDiscoveredReports = checked.newerReportAvailable;
           } catch {
             if (controller.signal.aborted) throw controller.signal.reason;
             if (reportsNeedReload) throw new Error(`${position.name}: Neue oder geänderte Primärberichte konnten nicht vollständig geladen und abgeglichen werden.`);
-            logEvent('Aktualität konnte nicht zuverlässig geprüft werden.', position.id);
+            notify(true, 'Aktualität konnte nicht zuverlässig geprüft werden.');
           }
         }
         if (newlyDiscoveredReports)
           throw new Error(`${position.name}: Neue oder geänderte Primärberichte sind verfügbar. Bitte zuerst „Berichte neu laden“ auswählen.`);
         if (reportsNeedReload && (!currentSources.length || set.gaps.some(gap => gap.startsWith('Primärdokument konnte nicht aktuell geladen werden:'))))
           throw new Error(`${position.name}: Neue oder geänderte Primärberichte konnten nicht vollständig geladen werden.`);
-        logEvent(`Primärbericht-Prüfung: ${set.documents.length} Dokumente verfügbar${set.discoveryChecked ? '' : '; Dokumentensuche nicht abgeschlossen'}.`, position.id);
+        activeRiskStep = 'saved-review';
+        notify(true, `Primärbericht-Prüfung: ${set.documents.length} Dokumente verfügbar${set.discoveryChecked ? '' : '; Dokumentensuche nicht abgeschlossen'}.`);
         addRiskReviewContext(position, set, request.investorContext);
         let record = this.primaryRiskCache.get(position, set);
         if (record) {
@@ -1225,13 +1249,14 @@ export class PortfolioAnalysisService {
           record = validateRiskAssessment(position, set, assessment);
           if (assessment !== null)
             record = await this.recoverRiskAssessment(position, set, record, key, model, request.provider, request.reasoningEffort,
-              controller.signal, notify, onRetry);
+              controller.signal, notify, onRetry, () => { activeRiskStep = 'follow-up'; notify(true); });
           this.primaryRiskCache.set(record);
         }
         primaryRiskRecords.push(record);
-        logEvent(`Risikoprüfung ${record.status === 'assessed' ? 'inhaltlich abgeschlossen' : 'mit offenen Angaben gespeichert'}.`, position.id);
+        activeRiskStep = 'result';
         completedRiskAssetIds.push(position.id);
         researchCompleted++;
+        notify(true, riskReviewResult(record));
         activeAssetId = undefined;
         activeRiskStep = undefined;
         notify(true);
@@ -1376,13 +1401,17 @@ export class PortfolioAnalysisService {
               record = validateRiskAssessment(position, set, assessment, Date.now(), candidateKey);
               if (assessment !== null)
                 record = await this.recoverRiskAssessment(position, set, record, key, model, request.provider, request.reasoningEffort,
-                  controller.signal, notify, onRetry);
+                  controller.signal, notify, onRetry, () => { activeRiskStep = 'follow-up'; notify(true); });
               this.primaryRiskCache.set(record);
             }
             candidateRiskRecords.set(candidateKey, record);
             receivedCandidateRisk ||= record.status === 'assessed';
             for (const source of record.sources) if (!sources.some(existing => existing.url === source.url)) sources.push(source);
-            researchCompleted++; activeRiskStep = undefined; activeCandidateName = undefined; notify(true);
+            researchCompleted++;
+            activeRiskStep = 'result';
+            notify(true, riskReviewResult(record));
+            activeRiskStep = undefined;
+            activeCandidateName = undefined;
           }
           stage = 'validating'; notify(true);
           validated.newAssetRecommendations = validated.newAssetRecommendations.map(candidate => {

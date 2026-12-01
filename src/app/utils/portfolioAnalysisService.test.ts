@@ -633,7 +633,10 @@ it('reuses a persisted primary-document risk review without another AI risk requ
   expect(riskCalls).toHaveLength(1);
   expect(onlineProvider).toHaveBeenCalledTimes(1);
   expect(progress.mock.calls.some(([value]) => value.stage === 'risk-review' && value.reusedRiskAssetIds?.includes(1))).toBe(true);
-  expect(progress.mock.calls.some(([value]) => value.activeRiskStep === 'reuse')).toBe(true);
+  const steps = progress.mock.calls.map(([value]) => value.activeRiskStep).filter(Boolean);
+  expect(steps).toEqual(expect.arrayContaining(['freshness-needed', 'saved-review', 'reuse', 'result']));
+  expect(steps.indexOf('saved-review')).toBe(steps.indexOf('freshness-needed') + 1);
+  expect(steps).not.toContain('freshness-check');
   expect(marketForecastProvider).toHaveBeenCalledTimes(2);
   expect(marketForecastProvider).toHaveBeenLastCalledWith(stockRequest.positions[0], { forceRefresh: false });
   expect(second.getLastResult()?.report.fundamentalRisks?.[0].status).toBe('unknown');
@@ -1304,9 +1307,11 @@ it('emits the actual analysis stages in order without portfolio content', async 
   const service = new PortfolioAnalysisService(dir, mockedFetch); service.saveKey('sk-testOnlyNotARealKey');
   const progress = jest.fn();
   await service.analyze(request, progress);
-  expect(progress.mock.calls.map(([update]) => update.stage)).toEqual(['preparing', 'ai-research', 'ai-research', 'risk-review', 'risk-review', 'risk-review', 'risk-review', 'risk-review', 'analysis', 'validating', 'validating', 'ai-research', 'ai-research']);
+  const stages = progress.mock.calls.map(([update]) => update.stage);
+  expect(stages.filter((stage, index) => stage !== 'risk-review' || stages[index - 1] !== stage))
+    .toEqual(['preparing', 'ai-research', 'ai-research', 'risk-review', 'analysis', 'validating', 'validating', 'ai-research', 'ai-research']);
   for (const [update] of progress.mock.calls) {
-    if (update.logDetail) {
+    if (update.logDetail && update.stage !== 'risk-review') {
       expect(Object.keys(update).sort()).toEqual(['lastActivityAt', 'logDetail', 'stage',
         ...(update.activeAssetId === undefined ? [] : ['activeAssetId']),
         ...(update.researchTotal === undefined ? [] : ['researchCompleted', 'researchTotal'])].sort());
@@ -1316,7 +1321,7 @@ it('emits the actual analysis stages in order without portfolio content', async 
     expect(Object.keys(update).sort()).toEqual(update.stage === 'ai-research'
       ? ['lastActivityAt', 'researchCompleted', 'researchTotal', 'stage']
       : update.stage === 'risk-review'
-        ? ['completedRiskAssetIds', 'lastActivityAt', 'researchCompleted', 'researchTotal', 'reusedRiskAssetIds', 'stage',
+        ? [...(update.logDetail ? ['logDetail'] : []), 'completedRiskAssetIds', 'lastActivityAt', 'researchCompleted', 'researchTotal', 'reusedRiskAssetIds', 'stage',
           ...(update.activeAssetId === undefined ? [] : ['activeAssetId', 'activeRiskStep']),
           ...(update.activeCandidateName === undefined ? [] : ['activeCandidateName', 'activeRiskStep'])].sort()
         : ['lastActivityAt', 'stage']);
@@ -1514,7 +1519,9 @@ it('automatically corrects an invalid recommendation once using the existing res
   expect(correction.reason).toMatch(/belegte Quelle/);
   expect(correction.rejectedAnalysis).toEqual(invalid);
   expect(retryBody.text.format).toEqual(JSON.parse(mockedFetch.mock.calls[1][1].body).text.format);
-  expect(progress.mock.calls.map(([update]) => update.stage)).toEqual(['preparing', 'ai-research', 'ai-research', 'risk-review', 'risk-review', 'risk-review', 'risk-review', 'risk-review', 'analysis', 'validating', 'correcting', 'validating', 'validating', 'validating']);
+  const stages = progress.mock.calls.map(([update]) => update.stage);
+  expect(stages.filter((stage, index) => stage !== 'risk-review' || stages[index - 1] !== stage))
+    .toEqual(['preparing', 'ai-research', 'ai-research', 'risk-review', 'analysis', 'validating', 'correcting', 'validating', 'validating', 'validating']);
   expect(report.warnings).toEqual(['Kurszeitpunkt fehlt']);
 });
 

@@ -109,15 +109,15 @@ export function AssetResearchIndicator({ status, now }: { status?: AssetResearch
   </p>;
 }
 type DocumentStatus = import('../../../../utils/portfolioAnalysis').PrimaryDocumentStatus;
-export function primaryFreshnessNeedsCheck(status: DocumentStatus | undefined, risk: FundamentalRiskAssessment | undefined, now: number, excerptNeedsRefresh = false) {
+export function primaryFreshnessNeedsCheck(status: DocumentStatus | undefined, risk: FundamentalRiskAssessment | undefined, now: number) {
   const checkedAt = status?.freshnessCheckedAt ? Date.parse(status.freshnessCheckedAt) : NaN;
   const recent = Number.isFinite(checkedAt) && checkedAt <= now && now - checkedAt < 24 * 60 * 60 * 1000;
   const coverageOpen = status?.freshnessCheckSucceeded === true && recent
     && (status.freshnessCoverage === 'sec-no-periodic-reports' || status.freshnessCoverage === 'sec-prospectus-incomplete' || status.freshnessCoverage === 'period-comparison-incomplete');
   return status?.freshnessSupported === true && status.publicationCheckVerified === false
-    && !status.newerReportAvailable && !risk?.primaryDocumentsChanged && !coverageOpen && !excerptNeedsRefresh;
+    && !status.newerReportAvailable && !risk?.primaryDocumentsChanged && !coverageOpen;
 }
-export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onReload, onCheck, checking = false, disabled, loading, forceReload, excerptNeedsRefresh = false }: { risk: FundamentalRiskAssessment; now: number; status?: DocumentStatus; openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void; onReload: () => void; onCheck?: () => void; checking?: boolean; disabled: boolean; loading: boolean; forceReload: boolean; excerptNeedsRefresh?: boolean }) {
+export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onReload, onCheck, checking = false, disabled, loading, forceReload }: { risk: FundamentalRiskAssessment; now: number; status?: DocumentStatus; openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void; onReload: () => void; onCheck?: () => void; checking?: boolean; disabled: boolean; loading: boolean; forceReload: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const checkedAt = risk.primaryDocumentsCheckedAt ? Date.parse(risk.primaryDocumentsCheckedAt) : NaN;
   const loadedAt = status?.loadedAt ? Date.parse(status.loadedAt) : NaN;
@@ -129,7 +129,7 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
   const validity = checkWithinWindow ? `${status?.freshnessCheckSucceeded === false ? 'nächster automatischer Versuch' : 'erneute Prüfung'} bei App-Start oder Analyse nach ${Math.floor(remainingMinutes / 60)} Std. ${String(remainingMinutes % 60).padStart(2, '0')} Min.` : 'erneute Prüfung bei App-Start oder Analyse fällig';
   const newReportAwaitingReview = risk.primaryDocumentsChanged === true;
   const reportVersionAvailable = status?.newerReportAvailable === true;
-  const publicationCheckUnverified = primaryFreshnessNeedsCheck(status, risk, now, excerptNeedsRefresh);
+  const publicationCheckUnverified = primaryFreshnessNeedsCheck(status, risk, now);
   const noPeriodicReports = status?.freshnessCoverage === 'sec-no-periodic-reports' && status.freshnessCheckSucceeded === true && checkWithinWindow;
   const prospectusIncomplete = status?.freshnessCoverage === 'sec-prospectus-incomplete' && status.freshnessCheckSucceeded === true && checkWithinWindow;
   const periodComparisonIncomplete = status?.freshnessCoverage === 'period-comparison-incomplete' && status.freshnessCheckSucceeded === true && checkWithinWindow;
@@ -137,10 +137,9 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
   return <section aria-label="Primärberichte" className="my-3 min-w-0 rounded border border-white/10 bg-slate-950/25 p-3">
     <div className="flex min-w-0 flex-col gap-2">
     <details className="group min-w-0" onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary aria-controls={`primary-documents-details-${risk.key}`} className={`flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${current && !excerptNeedsRefresh && !newReportAwaitingReview ? 'text-emerald-300' : 'text-amber-300'}`}>
-        <Icon icon={current && !excerptNeedsRefresh && !newReportAwaitingReview ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />
+      <summary aria-controls={`primary-documents-details-${risk.key}`} className={`flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${current && !newReportAwaitingReview ? 'text-emerald-300' : 'text-amber-300'}`}>
+        <Icon icon={current && !newReportAwaitingReview ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />
         <span className="min-w-0 break-words">Primärberichte: {loading && forceReload ? 'wird ausgeführt'
-          : excerptNeedsRefresh ? 'neuer Auszug erforderlich'
             : reportVersionAvailable ? status?.freshnessMethod === 'trade-republic-kid' ? 'geändertes Basisinformationsblatt · neu laden' : status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
               : newReportAwaitingReview ? 'Berichte geladen · Risikoprüfung ausstehend'
                 : noPeriodicReports || prospectusIncomplete ? 'SEC-Verzeichnis geprüft · Prospektaktualität offen'
@@ -1037,8 +1036,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               const rank = (rec: AssetRecommendation) => {
                 const risk = result.fundamentalRisks?.find(item => item.key === String(rec.assetId));
                 const status = primaryDocumentStatus.find(item => item.assetId === rec.assetId);
-                const excerptNeedsRefresh = assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031') && risk?.primaryExcerptVersion !== 5;
-                const category = recommendationCategory(rec, risk, status?.newerReportAvailable === true || primaryFreshnessNeedsCheck(status, risk, now, excerptNeedsRefresh));
+                const category = recommendationCategory(rec, risk, status?.newerReportAvailable === true || primaryFreshnessNeedsCheck(status, risk, now));
                 return category.blocked ? 0 : category.deferred ? 1 : 2;
               };
               return rank(a) - rank(b) || actionOrder[a.action] - actionOrder[b.action];
@@ -1066,8 +1064,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 rationale: 'Keine gespeicherte Risikoprüfung verfügbar.', sources: [],
               };
               const documentStatus = primaryDocumentStatus.find(item => item.assetId === rec.assetId);
-              const excerptNeedsRefresh = assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031') && risk.primaryExcerptVersion !== 5;
-              const freshnessBlocked = primaryFreshnessNeedsCheck(documentStatus, risk, now, excerptNeedsRefresh);
+              const freshnessBlocked = primaryFreshnessNeedsCheck(documentStatus, risk, now);
               const reportsNeedReload = documentStatus?.newerReportAvailable === true;
               // Local reports written by earlier versions stored the research disclaimer as an asset risk.
               const researchNotice = result.mode === 'local' && rec.risk === 'Online-Suchtreffer wurden ohne semantische Auswertung gesammelt. Unternehmensmeldungen, Fondsunterlagen, Steuern und Spreads müssen vor einer Handlung inhaltlich geprüft werden.' ? rec.risk : null;
@@ -1157,8 +1154,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                   disabled={busy || !positions.some(position => position.id === rec.assetId)}
                   loading={assetProgress?.refreshingRisk === true && progress?.activeRiskStep === 'documents'
                     && progress?.documentsRefreshForced === true}
-                  forceReload={progress?.documentsRefreshForced === true}
-                  excerptNeedsRefresh={excerptNeedsRefresh} />}
+                  forceReload={progress?.documentsRefreshForced === true} />}
                 checkStatus={assetProgress?.refreshingRisk ? assetProgress.message : undefined}
                 reviewPending={assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031')
                   && /operating-margin: Keine periodisierte Zahl/i.test(risk.rationale)}

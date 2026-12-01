@@ -393,6 +393,15 @@ it('recovers SpaceX financial and regulatory evidence from the exact cached SEC 
     expect.stringMatching(/^loss-making:|^financing:|^regulatory:|^net-income:|^cash:|^debt-maturities:/),
   ]));
   expect(riskForModel(reviewed).materialRisks).toEqual(expect.arrayContaining(['loss-making', 'regulatory']));
+  const filingWithMargin: RiskDocumentSet = { ...filing, documents: [{ ...filing.documents[0],
+    excerpt: [' Revenue ', ' $ 14,575 ? $ 5,576 ? $ 27,083 ? $ 13,714 ? ',
+      ' Income (loss) from operations 2,791 ? ( 273 ) 705 ? ( 1,216 ) ', filing.documents[0].excerpt].join('\n') }] };
+  const reviewedWithMargin = validateRiskAssessment(spacex, filingWithMargin, { checks: [], metrics: [] });
+  expect(reviewedWithMargin.metrics).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'operating-margin', period: 'Q3 2026', value: 19.1 }),
+    expect.objectContaining({ name: 'operating-margin', period: 'Neun Monate bis 2026-09-30', value: 2.6 }),
+  ]));
+  expect(reviewedWithMargin.gaps).not.toContainEqual(expect.stringMatching(/^operating-margin:/));
 });
 
 it('persists a completed assessment and invalidates it when the primary document changes', () => {

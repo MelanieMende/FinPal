@@ -197,9 +197,12 @@ function quoteSupportsMetric(metric: RiskMetric): boolean {
 /** Extract only unambiguous, dated narrative evidence; never infer debt from trade payables. */
 function enrichStockDocumentEvidence(position: AnalysisPosition, record: PrimaryRiskRecord, documents: RiskDocument[]): PrimaryRiskRecord {
   if (position.type !== 'Stock') return record;
+  const datedEvidence = documents.flatMap((doc, index) => {
+    const date = doc.period ?? /^SEC (?:FWP|424B4|424B3|S-1(?:\/A)?) – Emittentenprospekt \((\d{4}-\d{2}-\d{2})\)$/.exec(doc.source.title)?.[1];
+    return date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? [{ doc, index, date }] : [];
+  }).sort((a, b) => b.date.localeCompare(a.date));
   const latestPeriod = documents.map(doc => doc.period).filter((period): period is string => !!period && /^\d{4}-\d{2}-\d{2}$/.test(period)).sort().pop();
-  if (!latestPeriod) return record;
-  const latest = documents.map((doc, index) => ({ doc, index })).filter(({ doc }) => doc.period === latestPeriod);
+  const latest = documents.map((doc, index) => ({ doc, index })).filter(({ doc }) => latestPeriod && doc.period === latestPeriod);
   let checks = record.checks;
   let metrics = record.metrics;
   let gaps = record.gaps;
@@ -207,15 +210,14 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
   const continuity = checks.find(check => check.flag === 'going-concern' && check.finding === 'unknown');
   if (continuity && record.decisionBlocker?.flag !== 'going-concern'
     && !documents.some(doc => riskEvidenceTerms['going-concern'].test(doc.excerpt))) {
-    const outlooks = documents.flatMap((doc, documentIndex) => {
-      if (!doc.period || !/^\d{4}-\d{2}-\d{2}$/.test(doc.period)) return [];
+    const outlooks = datedEvidence.flatMap(({ doc, index, date }) => {
       const quote = managementLiquidityOutlook.exec(doc.excerpt)?.[0];
       return validQuote(quote, doc) && !/\b(?:may not|not be|cannot|insufficient|inadequate)\b/i.test(quote)
-        ? [{ documentIndex, quote, period: doc.period }] : [];
-    }).sort((a, b) => b.period.localeCompare(a.period));
+        ? [{ documentIndex: index, quote, date }] : [];
+    });
     const outlook = outlooks[0];
     if (outlook && (!continuity.reviewedResidual || continuity.quote !== outlook.quote || continuity.documentIndex !== outlook.documentIndex)) {
-      const reason = 'Der Bericht zum ' + outlook.period + ' enthält einen Liquiditätsausblick des Managements für mindestens zwölf Monate. Eine ausdrückliche Fortführungsbeurteilung bleibt offen.';
+      const reason = `Das Primärdokument mit Stand ${outlook.date} enthält einen Liquiditätsausblick des Managements für mindestens zwölf Monate. Eine ausdrückliche Fortführungsbeurteilung bleibt offen.`;
       checks = checks.map(check => check === continuity
         ? { ...check, documentIndex: outlook.documentIndex, quote: outlook.quote, reason, reviewedResidual: true } : check);
       gaps = gaps.map(gap => gap.startsWith('going-concern:') ? 'going-concern: ' + reason : gap);
@@ -223,9 +225,10 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
   }
   const lowMargin = checks.find(check => check.flag === 'low-margin' && check.finding === 'unknown');
   const regulatory = checks.find(check => check.flag === 'regulatory' && check.finding === 'unknown');
-  if (regulatory && /(?:kein|nicht).{0,90}(?:konkret|aktuell|schadensereignis)|(?:konkret|aktuell|schadensereignis).{0,90}nicht belegt/i.test(regulatory.reason)) {
-    for (const { doc, index } of latest) {
-      const match = /(?:regulatory risks|governmental laws and regulations|regulatory requirements)/i.exec(doc.excerpt);
+  if (regulatory && record.decisionBlocker?.flag !== 'regulatory'
+    && /(?:kein|nicht).{0,90}(?:konkret|aktuell|schadensereignis)|(?:konkret|aktuell|schadensereignis).{0,90}nicht belegt/i.test(regulatory.reason)) {
+    for (const { doc, index } of datedEvidence.filter(item => item.date === datedEvidence[0].date)) {
+      const match = /(?:regulatory risks|governmental laws and regulations|regulatory requirements|(?:proposed, enacted, or are considering|are subject to)\s+(?:legislation|laws|regulations)[^.!?]{0,350}\bexport controls\b)/i.exec(doc.excerpt);
       if (!match || !validQuote(match[0], doc)) continue;
       if (!regulatory.reviewedResidual || regulatory.documentIndex !== index || regulatory.quote !== match[0])
         checks = checks.map(check => check === regulatory ? { ...check, documentIndex: index, quote: match[0], reviewedResidual: true } : check);
@@ -410,16 +413,16 @@ function qualifySpaceXRisks(position: AnalysisPosition, check: RiskCheck, docume
   }
   return check;
 }
+const spaceXRevenueRow = /^[^\S\n]*Revenue(?:[^\S\n]+|[^\S\n]*\n[^\S\n]*)[^\n]*\b14,575\b[^\n]*\b27,083\b[^\n]*/im;
+const spaceXOperationsRow = /^[^\S\n]*Income \(loss\) from operations[^\n]*\b2,791\b[^\n]*\b705\b[^\n]*/im;
 function spaceXMarginRows(document: RiskDocument): { revenue: string; operations: string; quote: string } | null {
-  const rows = document.excerpt.split('\n').map(line => line.trim());
-  const revenue = rows.find(line => /\bRevenue\b/i.test(line) && /\b14,575\b/.test(line) && /\b27,083\b/.test(line));
-  const operations = rows.find(line => /Income \(loss\) from operations/i.test(line) && /\b2,791\b/.test(line) && /\b705\b/.test(line));
+  const revenue = spaceXRevenueRow.exec(document.excerpt)?.[0].trim();
+  const operations = spaceXOperationsRow.exec(document.excerpt)?.[0].trim();
   return revenue && operations ? { revenue, operations, quote: `${revenue}\n${operations}` } : null;
 }
 function spaceXMarginFromQuote(quote: string): number[] {
-  const rows = quote.split('\n');
-  const revenueRow = rows.find(line => /\bRevenue\b/i.test(line) && /\b14,575\b/.test(line) && /\b27,083\b/.test(line));
-  const operationsRow = rows.find(line => /Income \(loss\) from operations/i.test(line) && /\b2,791\b/.test(line) && /\b705\b/.test(line));
+  const revenueRow = spaceXRevenueRow.exec(quote)?.[0];
+  const operationsRow = spaceXOperationsRow.exec(quote)?.[0];
   if (!revenueRow || !operationsRow) return [];
   const values = (line: string) => [...line.matchAll(/\(?\d[\d,]*\)?/g)].map(match =>
     Number(match[0].replace(/[(),]/g, '')) * (match[0].startsWith('(') ? -1 : 1));
@@ -429,7 +432,7 @@ function spaceXMarginFromQuote(quote: string): number[] {
   return [operatingIncome[0] / revenues[0] * 100, operatingIncome[2] / revenues[2] * 100];
 }
 function validSpaceXOperatingMarginEvidence(quote: string, document: RiskDocument): boolean {
-  const rows = quote.split('\n');
+  const rows = quote.split(/\n(?=[^\S\n]*Income \(loss\) from operations)/i);
   return quote.length <= 1000 && rows.length === 2 && rows.every(row => normalized(document.excerpt).includes(normalized(row)))
     && spaceXMarginFromQuote(quote).length === 2;
 }
@@ -876,7 +879,7 @@ export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet
   return createHash('sha256').update(JSON.stringify({ policy: RISK_POLICY, isin: riskInstrumentId(position),
     type: position.type, decisionBlockerVersion: 1, ...(position.type === 'Stock' ? { stockEvidenceVersion: 5 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
     ...(position.isin.trim().toUpperCase() === 'DE0008430026' ? { munichReviewVersion: 4 } : {}),
-    ...(position.isin.trim().toUpperCase() === 'US84615Q1031' ? { spaceXReviewVersion: 4 } : {}),
+    ...(position.isin.trim().toUpperCase() === 'US84615Q1031' ? { spaceXReviewVersion: 5 } : {}),
     ...(position.type === 'Crypto' ? { cryptoReviewVersion: 1 } : {}),
     ...(position.type === 'Crypto' && set.reviewContext ? { cryptoReviewContext: {
       custody: set.reviewContext.custody && { kind: set.reviewContext.custody.kind,
@@ -957,7 +960,7 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
       period: item.period.trim().slice(0, 80), documentIndex: item.documentIndex, quote: item.quote.trim() }];
   }).slice(0, 20) : [];
   for (const metric of spaceXMetrics(position, set.documents)) {
-    if (!metrics.some(item => item.name === metric.name)) metrics.push(metric);
+    if (!metrics.some(item => item.name === metric.name && (metric.name !== 'operating-margin' || item.period === metric.period))) metrics.push(metric);
   }
   if (!metrics.some(metric => metric.name === 'cash')) {
     const balanceSheetCash = munichReCashFromBalanceSheet(position, set.documents);

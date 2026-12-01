@@ -116,7 +116,7 @@
   <text x="600" y="1150" text-anchor="middle" class="small">6-K: Anlage mit Finanzzahlen laden, Ankündigung überspringen</text>
   <path d="M410 1158 H790" stroke="#c4b5fd" stroke-width="1.5"/>
   <text x="600" y="1175" text-anchor="middle" class="small">Identität und Periode prüfen; veraltete Auszüge erneuern</text>
-  <text x="600" y="1192" text-anchor="middle" class="small">Belege für Fälligkeiten und KID-Kostentabellen extrahieren</text>
+  <text x="600" y="1192" text-anchor="middle" class="small">Fälligkeiten, KID-Kosten und Tabellenwerte für Margen belegen</text>
 
   <path d="M600 1202 V1250" class="edge"/>
   <g transform="translate(0 110)">
@@ -161,9 +161,10 @@
   <path d="M600 1390 V1420" class="edge"/>
   <rect x="430" y="1422" width="340" height="118" rx="14" class="warning"/>
   <text x="600" y="1453" text-anchor="middle" class="node-title">Restunsicherheit</text>
-  <text x="600" y="1480" text-anchor="middle" class="small">Fortführung offen trotz belegtem Liquiditätsausblick</text>
-  <text x="600" y="1505" text-anchor="middle" class="small">Offener NAV / Währungsmix: Empfehlung möglich</text>
-  <text x="600" y="1530" text-anchor="middle" class="small">Handelsbetrag und Ausführung separat prüfen</text>
+  <text x="600" y="1475" text-anchor="middle" class="small">Datierte Berichte und Prospekte als Belege</text>
+  <text x="600" y="1494" text-anchor="middle" class="small">Liquiditätsausblick und regulatorische Exposition</text>
+  <text x="600" y="1513" text-anchor="middle" class="small">Offener NAV / Währungsmix: Empfehlung möglich</text>
+  <text x="600" y="1532" text-anchor="middle" class="small">Handelsbetrag und Ausführung separat prüfen</text>
 
   <path d="M790 1320 H980 V1420" class="edge"/>
   <text x="875" y="1307" class="edge-label">Datenlücke</text>

@@ -14,6 +14,7 @@ import { robustReturnForecastFixture } from '../../testing/fixtures/robustForeca
 import { createCandidateMarketQuoteProvider } from './candidateMarketQuote';
 import { etfReturnForecastFixture } from '../../testing/fixtures/etfHistory';
 import { riskChecksFor } from './assetRiskPolicy';
+import { primaryDocumentsFingerprint } from './primaryRiskAssessment';
 import { PrimaryRiskResearch, type RiskDocumentSet } from './primaryRiskResearch';
 import { PortfolioResearchCache, RESEARCH_POLICY } from './portfolioResearchCache';
 import { buildResearchSecurities } from './portfolioResearch';
@@ -254,6 +255,34 @@ it('rechecks invalid risk evidence for a holding during the full analysis', asyn
       return body.text?.format?.name === 'primary_risk_assessment' && input.invalidChecks?.includes('financing')
         && input.evidenceCandidates?.some((item: { flag: string; documentIndex: number; excerpt: string }) => item.flag === 'financing' && item.documentIndex === 0 && item.excerpt.includes('Cash and debt'));
     })).toBe(true);
+  } finally { collect.mockRestore(); }
+});
+
+it.each([true, false])('keeps a completed risk review after a failed request only for identical documents (%s)', async identical => {
+  const position = { ...request.positions[0], type: 'Stock' as const, isin: 'DE0001234567' };
+  const input = { ...request, positions: [position], profile: { ...request.profile, buyBudget: 0 } };
+  const source = { title: 'Report', url: 'https://example.com/report' };
+  const documents: RiskDocumentSet = { documents: [{ source, excerpt: 'Financial report text.', hash: 'current', fetchedAt: Date.now(), period: '2026-09-30' }], gaps: [], discoveryChecked: true };
+  const previous = seedSavedAnalysis(input);
+  previous.sources = [source];
+  previous.fundamentalRisks = [{ key: String(position.id), status: 'assessed', materialRisks: [],
+    sources: [source], primaryDocuments: [source], primaryDocumentsFingerprintVersion: 2,
+    primaryDocumentsFingerprint: identical ? primaryDocumentsFingerprint(documents) : 'older-hash',
+    primaryDocumentsCheckedAt: new Date().toISOString(), rationale: 'Belegter früherer Befund.' }];
+  fs.writeFileSync(path.join(dir, 'portfolio-ai-last-analysis.json'), JSON.stringify({ version: 1, request: input, report: previous, snapshot: '' }));
+  const collect = jest.spyOn(PrimaryRiskResearch.prototype, 'collect').mockImplementation(async () => ({ ...documents, gaps: [] }));
+  const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const body = JSON.parse(String(options?.body));
+    if (body.tools) return new Response(JSON.stringify(research));
+    if (body.text?.format?.name === 'primary_risk_assessment') throw new Error('Temporary provider error');
+    return structuredResponse(report);
+  });
+  try {
+    const service = new PortfolioAnalysisService(dir, fetcher);
+    service.saveKey('sk-testOnlyNotARealKey');
+    const result = await service.analyze(input);
+    expect(result.fundamentalRisks?.find(risk => risk.key === String(position.id))?.status).toBe(identical ? 'assessed' : 'unknown');
+    expect(fs.existsSync(path.join(dir, 'portfolio-primary-risk-assessments.json'))).toBe(false);
   } finally { collect.mockRestore(); }
 });
 
@@ -575,6 +604,25 @@ it('reuses deterministic held-asset discovery and runs one cached sourced search
   expect(mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string)).filter(body => body.tools)).toHaveLength(1);
 });
 
+it('keeps direct property equity in the allocation without researching or recommending a property trade', async () => {
+  const property = { ...request.positions[0], id: 36, name: 'Testimmobilie', type: 'RealEstate' as const };
+  const input = { ...request, positions: [...request.positions, property], profile: { ...request.profile, buyBudget: 0 } };
+  const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => JSON.parse(options?.body as string).tools
+    ? new Response(JSON.stringify(research)) : structuredResponse(report));
+  const forecast = jest.fn().mockResolvedValue(null);
+  const service = new PortfolioAnalysisService(dir, mockedFetch, undefined, forecast);
+  service.saveKey('sk-testOnlyNotARealKey');
+  const result = await service.analyze(input);
+  expect(result.recommendations.find(rec => rec.assetId === property.id)).toMatchObject({
+    action: 'Prüfen', executionBlocker: 'independent', plannedAmountEUR: null,
+  });
+  expect(result.allocationPlan?.positions.find(position => position.assetId === property.id)?.currentValueEUR).toBe(property.price! * property.shares);
+  expect(forecast.mock.calls.map(([position]) => position.id)).not.toContain(property.id);
+  const bodies = mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string));
+  expect(JSON.parse(bodies.find(body => body.tools).input[0].content).securities.map((item: { id: number }) => item.id)).not.toContain(property.id);
+  expect(JSON.parse(bodies.find(body => !body.tools).input[0].content).portfolio.positions.map((item: { id: number }) => item.id)).not.toContain(property.id);
+});
+
 it('does not search for new ideas when held analysis has no free cash or usable sales', async () => {
   const noCash = { ...request, profile: { ...request.profile, buyBudget: 0 } };
   const onlineProvider = jest.fn().mockResolvedValue({ assetId: 1, query: 'Asset', fetchedAt: Date.now(), searchStatus: 'completed', newsCount: 0,
@@ -614,6 +662,9 @@ it('reuses a persisted primary-document risk review without another AI risk requ
       accessionNumber: ['0000063908-26-000073'], primaryDocument: ['mcd-20260630.htm'], reportDate: ['2026-06-30'] } } }));
     if (url.includes('/Archives/')) return new Response('<html>Net income and cash and cash equivalents were reported.</html>',
       { headers: { 'content-type': 'text/html' } });
+    if (url === 'https://www.tradegatebsx.com/orderbuch.php?isin=US5801351017') return new Response(
+      "<h2>McDonald's Corp.</h2><table><tr><th>WKN</th><th>K&uuml;rzel</th><th>ISIN</th></tr>"
+      + '<tr><td>856958</td><td>MDO</td><td>US5801351017</td></tr></table>');
     const body = JSON.parse(String(options?.body));
     if (body.tools) return new Response(JSON.stringify(research));
     return structuredResponse(body.text?.format?.name === 'primary_risk_assessment' ? riskAnswer : report);
@@ -628,9 +679,17 @@ it('reuses a persisted primary-document risk review without another AI risk requ
   expect((await second.getPrimaryDocumentStatus([{ ...stockRequest.positions[0], isin: 'US0000000000' }]))[0].needsRefresh).toBe(true);
   const progress = jest.fn();
   await second.analyze(stockRequest, progress);
-  const riskCalls = mockedFetch.mock.calls.filter(([url, options]) => !url.includes('/submissions/') && !url.includes('/Archives/') &&
-    JSON.parse(String(options?.body)).text?.format?.name === 'primary_risk_assessment');
+  const analysisCalls = mockedFetch.mock.calls.flatMap(([, options]) => options?.body ? [JSON.parse(String(options.body))] : []);
+  const riskCalls = analysisCalls.filter(body => body.text?.format?.name === 'primary_risk_assessment');
   expect(riskCalls).toHaveLength(1);
+  const listingInputs = analysisCalls.flatMap(body => (body.input ?? []).flatMap((item: { content?: string }) => {
+    if (!item.content?.startsWith('{')) return [];
+    return JSON.parse(item.content).equityListings ?? [];
+  }));
+  expect(listingInputs).toContainEqual({
+    assetId: 1, isin: 'US5801351017', name: "McDonald's Corp.", exchangeSymbol: 'MDO', wkn: '856958',
+    source: { title: "Tradegate BSX: McDonald's Corp. (US5801351017)", url: 'https://www.tradegatebsx.com/orderbuch.php?isin=US5801351017' },
+  });
   expect(onlineProvider).toHaveBeenCalledTimes(1);
   expect(progress.mock.calls.some(([value]) => value.stage === 'risk-review' && value.reusedRiskAssetIds?.includes(1))).toBe(true);
   const steps = progress.mock.calls.map(([value]) => value.activeRiskStep).filter(Boolean);
@@ -643,8 +702,8 @@ it('reuses a persisted primary-document risk review without another AI risk requ
   const documentCalls = mockedFetch.mock.calls.filter(([url]) => url.includes('/Archives/')).length;
   const refreshed = await second.refreshPrimaryRisk(stockRequest.positions[0]);
   expect(mockedFetch.mock.calls.filter(([url]) => url.includes('/Archives/'))).toHaveLength(documentCalls);
-  expect(mockedFetch.mock.calls.filter(([url, options]) => !url.includes('/submissions/') && !url.includes('/Archives/') &&
-    JSON.parse(String(options?.body)).text?.format?.name === 'primary_risk_assessment')).toHaveLength(2);
+  expect(mockedFetch.mock.calls.filter(([, options]) => options?.body &&
+    JSON.parse(String(options.body)).text?.format?.name === 'primary_risk_assessment')).toHaveLength(2);
   expect(second.getLastResult()?.report.fundamentalRisks).toEqual(refreshed.fundamentalRisks);
   const status = (await second.getPrimaryDocumentStatus(stockRequest.positions))[0];
   expect(status).toMatchObject({ freshnessCheckSucceeded: true, freshnessCheckedAt: expect.any(String), freshnessDue: false });
@@ -1310,7 +1369,8 @@ it('emits the actual analysis stages in order without portfolio content', async 
   const stages = progress.mock.calls.map(([update]) => update.stage);
   expect(stages.filter((stage, index) => stage !== 'risk-review' || stages[index - 1] !== stage))
     .toEqual(['preparing', 'ai-research', 'ai-research', 'risk-review', 'analysis', 'validating', 'validating', 'ai-research', 'ai-research']);
-  for (const [update] of progress.mock.calls) {
+  for (const [{ analysisPhase, ...update }] of progress.mock.calls) {
+    if (update.stage === 'analysis' || update.stage === 'validating') expect(analysisPhase).toBe('holdings');
     if (update.logDetail && update.stage !== 'risk-review') {
       expect(Object.keys(update).sort()).toEqual(['lastActivityAt', 'logDetail', 'stage',
         ...(update.activeAssetId === undefined ? [] : ['activeAssetId']),
@@ -1720,6 +1780,32 @@ it('allows work beyond four minutes and reports the research timeout without lea
     await failure;
     mockedFetch.mockImplementation(async (_url, options) => JSON.parse(options?.body as string).tools ? new Response(JSON.stringify(research)) : structuredResponse(report));
     await expect(service.analyze(request)).resolves.toMatchObject({ summary: report.summary });
+  } finally { jest.useRealTimers(); }
+});
+
+it('saves the validated holdings when the reinvestment response reaches the time limit', async () => {
+  jest.useFakeTimers();
+  const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const body = JSON.parse(options?.body as string);
+    if (body.tools) return new Response(JSON.stringify(research));
+    if (body.instructions.includes('Erste Phase:')) return structuredResponse(report);
+    return new Promise<Response>((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+  });
+  const service = new PortfolioAnalysisService(dir, mockedFetch);
+  service.saveKey('sk-testOnlyNotARealKey');
+  const progress = jest.fn();
+  try {
+    const pending = service.analyze(request, progress);
+    await jest.advanceTimersByTimeAsync(ANALYSIS_TIMEOUT_MS);
+    const result = await pending;
+    expect(result.infos).toContainEqual(expect.stringContaining('Die Wiederanlage hat das Zeitlimit erreicht'));
+    expect(service.getLastResult()?.report.recommendations).toEqual(result.recommendations);
+    expect(progress.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'analysis', analysisPhase: 'holdings' }),
+      expect.objectContaining({ stage: 'analysis', analysisPhase: 'reinvestment' }),
+    ]));
   } finally { jest.useRealTimers(); }
 });
 

@@ -196,6 +196,7 @@ export function validateAnalysisRequest(request: PortfolioAnalysisRequest): void
 
 export interface PortfolioAnalysisProgress {
   logDetail?: string;
+  analysisPhase?: 'holdings' | 'reinvestment';
   stage: 'prices' | 'forecast' | 'preparing' | 'research' | 'ai-research' | 'risk-review' | 'analysis' | 'validating' | 'correcting' | 'retrying';
   activeRiskStep?: 'freshness-needed' | 'freshness-check' | 'report-version' | 'saved-review' | 'follow-up' | 'result' | 'documents' | 'sec-discovery' | 'download' | 'pdf-parse' | 'risk-excerpt' | 'assessment' | 'reuse';
   documentsRefreshForced?: boolean;

@@ -77,6 +77,30 @@ it('matches the analytic one-asset mean-variance optimum and computes the exact 
   expect(validPortfolioAllocation(plan)).toBe(true);
 });
 
+it.each([false, true])('preserves sale size and the eligible buy set during reinvestment (conditional sale: %s)', conditional => {
+  const r = request();
+  r.profile.buyBudget = 200;
+  r.positions.push({ ...r.positions[0], id: 2, name: 'Buy signal' }, { ...r.positions[0], id: 3, name: 'Blocked stock' });
+  const forecasts = [returnForecastFixture('1'), returnForecastFixture('2', { targetPrice: 100, annualVolatilityPercent: 1 }),
+    returnForecastFixture('3', { targetPrice: 200, annualVolatilityPercent: 1 })];
+  const context = { rationale: '', risk: '', sourceIndexes: [] as number[] };
+  const plan = buildForecastAllocation(r, forecasts, [], undefined, undefined, [], undefined, {
+    reinvestmentDecisions: [
+      { ...context, assetId: 1, action: 'Verkaufen', plannedAmountEUR: 300, orderRecommendation: conditional
+        ? { type: 'stop', validity: 'day', execution: 'manual-trade-republic', priceInstruction: 'Test', rationale: 'Test' } : null },
+      { ...context, assetId: 2, action: 'Kaufen' },
+      { ...context, assetId: 3, action: 'Prüfen', executionBlocker: 'independent' },
+    ],
+  });
+  expect(plan.status).toBe('calculated');
+  expect(plan.positions[0]).toMatchObject({ action: 'Verkaufen', amountEUR: 300 });
+  const buyBudget = conditional ? 198 : 498;
+  expect(plan.positions[1].action).toBe('Kaufen');
+  expect(plan.positions[1].amountEUR).toBeGreaterThanOrEqual(buyBudget - 0.01);
+  expect(plan.positions[1].amountEUR).toBeLessThanOrEqual(buyBudget);
+  expect(plan.positions[2].amountEUR).toBeNull();
+});
+
 it('keeps the cash constraint feasible under a large uncertainty penalty and very small covariance', () => {
   const r = request(); r.profile.buyBudget = 0;
   const plan = buildForecastAllocation(r, [returnForecastFixture()], [], undefined, undefined, [], {

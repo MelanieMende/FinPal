@@ -217,7 +217,9 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
     });
     const outlook = outlooks[0];
     if (outlook && (!continuity.reviewedResidual || continuity.quote !== outlook.quote || continuity.documentIndex !== outlook.documentIndex)) {
-      const reason = `Das Primärdokument mit Stand ${outlook.date} enthält einen Liquiditätsausblick des Managements für mindestens zwölf Monate. Eine ausdrückliche Fortführungsbeurteilung bleibt offen.`;
+      const horizon = /\b(?:12|twelve)\s+months\b/i.test(outlook.quote)
+        ? 'für mindestens zwölf Monate' : 'für den kurz- und langfristigen Finanzbedarf';
+      const reason = `Das Primärdokument mit Stand ${outlook.date} enthält einen positiven Liquiditätsausblick des Managements ${horizon}. Eine ausdrückliche Fortführungsbeurteilung fehlt.`;
       checks = checks.map(check => check === continuity
         ? { ...check, documentIndex: outlook.documentIndex, quote: outlook.quote, reason, reviewedResidual: true } : check);
       gaps = gaps.map(gap => gap.startsWith('going-concern:') ? 'going-concern: ' + reason : gap);
@@ -1204,6 +1206,7 @@ export class PrimaryRiskAssessmentCache {
   get(position: AnalysisPosition, set: RiskDocumentSet, key = String(position.id)): PrimaryRiskRecord | null {
     let record = this.records.get(key);
     if (!record || record.isin !== position.isin.trim().toUpperCase()) return null;
+    if (record.gaps.includes('Die inhaltliche Risikoprüfung konnte nicht abgeschlossen werden.')) return null;
     const fingerprint = riskFingerprint(position, set);
     if (record.fingerprint !== fingerprint) {
       const priorFingerprint = (version: number) => riskFingerprint(position, { ...set,

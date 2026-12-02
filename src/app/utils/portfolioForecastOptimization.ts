@@ -50,6 +50,7 @@ export interface ForecastRiskModel { keys: string[]; covariance: number[][]; unc
 export interface ForecastAllocationConstraints {
   noIncreaseKeys?: ReadonlySet<string>;
   frozenKeys?: ReadonlySet<string>;
+  reinvestmentDecisions?: AssetRecommendation[];
 }
 
 const day = 86400000;
@@ -208,7 +209,10 @@ export function buildForecastAllocation(request: PortfolioAnalysisRequest, forec
 function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecasts: ReturnForecast[] = [], candidates: NewAssetRecommendation[] = [],
   previous?: PortfolioAnalysisResult, decisions?: AssetRecommendation[], riskModel?: ForecastRiskModel,
   constraints?: ForecastAllocationConstraints): PortfolioAllocation {
-  const base = buildPortfolioAllocation(request, candidates, previous);
+  const reinvestmentDecisions = constraints?.reinvestmentDecisions;
+  const fixedSales = reinvestmentDecisions?.filter(rec => rec.action === 'Verkaufen' && rec.plannedAmountEUR != null
+    && !constraints?.frozenKeys?.has(String(rec.assetId))) ?? [];
+  const base = buildPortfolioAllocation(request, candidates, previous, undefined, undefined, fixedSales);
   const level = request.profile.goal === 'preservation' || request.profile.horizonYears < 5 ? 'low' : request.profile.risk;
   const lambda = { low: 10, medium: 5, high: 2 }[level];
   const info: ForecastOptimizationDetails = { asOf: new Date(Date.now()).toISOString(), horizonMonths: 12, status: 'missing-inputs', riskAversion: lambda,
@@ -299,20 +303,26 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
   if (info.unresolvedKeys.length) plan.assumptions.push('Strenge Teilportfolio-Optimierung: Positionen ohne vollständige und vergleichbare Eingaben werden zu ihrem aktuellen Wert eingefroren. Für sie werden weder Rendite noch Risiko geschätzt und keine Umschichtung berechnet.');
   const total = base.totalValueEUR;
   const current = base.positions.map(p => p.currentValueEUR! / total);
+  const directions = new Map(reinvestmentDecisions?.map(rec => [String(rec.assetId), rec.action]));
+  const sales = new Map(fixedSales.map(rec => [String(rec.assetId), rec.plannedAmountEUR!]));
   const frozen = inputs.map((p, i) => isEltif(p) || p.type === 'CashEquivalent'
     || !!unresolvedReasons[i]
     || !!constraints?.frozenKeys?.has(base.positions[i].key)
+    || directions.has(base.positions[i].key) && directions.get(base.positions[i].key) !== 'Kaufen'
     || request.targetAssetId !== undefined && base.positions[i].assetId !== request.targetAssetId);
-  const feeReserve = base.positions.reduce((sum, p, i) => sum + (!frozen[i]
+  const feeReserve = base.positions.reduce((sum, p, i) => sum + (!frozen[i] || sales.has(p.key)
     || request.targetAssetId !== undefined && p.amountEUR !== null ? p.feeEUR ?? 0 : 0), 0) / total;
   if (base.positions.some((p, i) => !frozen[i] && p.feeEUR === null)) return block('Ordergebühren fehlen; eine kostenbereinigte Optimierung ist nicht möglich.');
   if (feeReserve >= 1) return block('Die Gebührenreserve würde den gesamten Portfoliowert aufzehren.');
   const net = 1 - feeReserve;
-  const cashFloor = protectedCashEUR(request.profile) / total;
+  const conditionalProceeds = fixedSales.filter(rec => rec.orderRecommendation?.type === 'stop' || rec.orderRecommendation?.type === 'trailing-stop')
+    .reduce((sum, rec) => sum + rec.plannedAmountEUR!, 0);
+  const cashFloor = (protectedCashEUR(request.profile) + conditionalProceeds) / total;
   const targets = base.positions.map(p => request.investorContext?.assets.find(f => f.assetId === p.assetId && f.confirmedAt)?.targetWeight ?? null);
   const lower = targets.map((t, i) => frozen[i] ? request.targetAssetId !== undefined && base.positions[i].assetId !== request.targetAssetId
     ? (base.positions[i].currentValueEUR! + (base.positions[i].action === 'Kaufen' ? 1 : base.positions[i].action === 'Verkaufen' ? -1 : 0) * (base.positions[i].amountEUR ?? 0)) / total
-    : current[i] : Math.max(0, (t?.minPercent ?? 0) / 100 * net));
+    : current[i] - (sales.get(base.positions[i].key) ?? 0) / total
+    : Math.max(directions.get(base.positions[i].key) === 'Kaufen' ? current[i] : 0, (t?.minPercent ?? 0) / 100 * net));
   const upper = inputs.map((_p, i) => frozen[i] ? lower[i] : Math.min((targets[i]?.maxPercent ?? 100) / 100 * net,
     constraints?.noIncreaseKeys?.has(base.positions[i].key) ? current[i] : 1));
   if (lower.some((value, i) => value > upper[i] + 1e-10)) return block('Eine bestätigte Mindestgewichtung widerspricht der Nebenbedingung, eine belegte Konzentrationsposition nicht weiter aufzustocken. Bitte Zielband oder Konzentrationsentscheidung prüfen.');
@@ -344,12 +354,12 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
     : frozen[i] && request.targetAssetId === undefined
     ? { assetId: p.id, action: 'Halten' as const, rationale: '', risk: '', sourceIndexes: [] }
     : decisions?.find(r => r.assetId === p.id)).filter((p): p is AssetRecommendation => !!p);
-  const executed = buildPortfolioAllocation(request, candidates, previous, executionDecisions, optimizedTargets);
+  const executed = buildPortfolioAllocation(request, candidates, previous, executionDecisions, optimizedTargets, fixedSales);
   if (executed.status === 'blocked') return block(executed.warnings[executed.warnings.length - 1]);
   const after = executed.positions.map(p => (p.currentValueEUR! + (p.action === 'Kaufen' ? 1 : p.action === 'Verkaufen' ? -1 : 0) * (p.amountEUR ?? 0)) / total);
   const improvement = utility(after, executed.feesEUR) - utility(current, 0);
   // Fixed fees and the execution engine's minimum trade sizes can erase the continuous gain.
-  if (improvement <= 1e-9 && targets.every(t => !t) && request.targetAssetId === undefined && request.profile.buyBudget >= protectedCashEUR(request.profile)) {
+  if (improvement <= 1e-9 && !fixedSales.length && targets.every(t => !t) && request.targetAssetId === undefined && request.profile.buyBudget >= protectedCashEUR(request.profile)) {
     executed.feesEUR = 0; executed.projectedCashEUR = request.profile.buyBudget;
     executed.positions.forEach(p => { p.action = 'Halten'; p.amountEUR = null; p.projectedWeightPercent = p.currentWeightPercent; });
     after.splice(0, after.length, ...current);
@@ -360,7 +370,7 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
   if (info.unresolvedKeys.length) info.modeledValuePercent = after.reduce((sum, weight, index) => sum + (unresolvedReasons[index] ? 0 : weight), 0) * 100;
   executed.positions.forEach((p, i) => {
     p.source = targets[i] ? 'user-confirmed' : 'forecast-optimization';
-    if (unresolvedReasons[i]) {
+    if (unresolvedReasons[i] && !sales.has(p.key)) {
       p.source = 'forecast-optimization';
       p.action = 'Prüfen'; p.amountEUR = null; p.targetValueEUR = p.currentValueEUR;
       p.projectedWeightPercent = p.targetWeight?.percent ?? p.currentWeightPercent;

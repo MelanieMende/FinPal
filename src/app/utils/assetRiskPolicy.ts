@@ -2,7 +2,7 @@ import type { AnalysisPosition } from './portfolioAnalysis';
 
 export const ASSET_RISK_POLICY_VERSION = 'asset-type-primary-review-v9';
 
-export const managementLiquidityOutlook = /\b(?:our management believes|management believes|we believe)\b[^.!?]{0,255}?\b(?:cash|liquidity|financial resources|available funding)\b[^.!?]{0,255}?\b(?:sufficient|adequate)\b[^.!?]{0,170}?\b(?:12|twelve)\s+months\b/i;
+export const managementLiquidityOutlook = /\b(?:(?:our management believes|management believes|we believe)\b[^.!?]{0,255}?\b(?:cash|liquidity|financial resources|available funding)\b[^.!?]{0,255}?\b(?:sufficient|adequate)\b[^.!?]{0,170}?\b(?:12|twelve)\s+months|(?:the company|management|we)\s+(?:[^.!?]{1,100}?\band\s+)?expects?\s+(?:that\s+)?(?:available\s+)?(?:cash|liquidity|financial resources|available funding)\b[^.!?]{0,255}?\b(?:sufficient|adequate)\s+to\s+(?:meet|cover|fund|finance)\b[^.!?]{0,170}?\b(?:both\s+)?(?:the\s+)?short[- ]term\s+and\s+(?:the\s+)?long[- ]term)\b/i;
 export const riskChecksByType = {
   Stock: ['loss-making', 'low-margin', 'financing', 'going-concern', 'regulatory'],
   ETF: ['identity', 'strategy', 'costs', 'concentration', 'liquidity', 'structure', 'currency', 'regulatory'],

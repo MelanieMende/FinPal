@@ -1319,6 +1319,35 @@ export class PrimaryRiskResearch {
     // Undated protocol documentation is not a financial report or current market telemetry.
     return { documents, gaps, discoveryChecked: sourceFailures === 0 };
   }
+  async equityListing(position: AnalysisPosition, signal: AbortSignal) {
+    const isin = position.isin.trim().toUpperCase();
+    if (position.type !== 'Stock' || !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin)) return null;
+    const url = `https://www.tradegatebsx.com/orderbuch.php?isin=${isin}`;
+    try {
+      const response = await this.requestFetch(url, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+        redirect: 'error',
+      });
+      if (!response.ok) return null;
+      const bytes = await readResponseBuffer(response, 500_000);
+      const charset = response.headers.get('content-type')?.match(/charset=([\w-]+)/i)?.[1]
+        ?? bytes.subarray(0, 2048).toString('ascii').match(/charset=([\w-]+)/i)?.[1];
+      const html = new TextDecoder(charset ?? 'utf-8').decode(bytes);
+      const text = (value: string) => decodeEntities(value.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+      const name = html.match(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/gi)?.map(text).find(value => value && !/^Tradegate(?: BSX)?$/i.test(value));
+      const rows = [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map(row =>
+        [...row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(cell => text(cell[1])));
+      const header = rows.findIndex(row => row[0] === 'WKN' && row[2] === 'ISIN');
+      const listing = header < 0 ? undefined : rows[header + 1];
+      if (!name || !listing || !/^[A-Z0-9]{6}$/.test(listing[0] ?? '') || !listing[1] || listing[2] !== isin) return null;
+      return { assetId: position.id, isin, name, exchangeSymbol: listing[1], wkn: listing[0],
+        source: { title: `Tradegate BSX: ${name} (${isin})`, url } };
+    } catch {
+      if (signal.aborted) throw signal.reason;
+      return null;
+    }
+  }
+
   async collect(position: AnalysisPosition, signal?: AbortSignal, sourceHints: AnalysisSource[] = [], forceRefresh = false,
     onSpaceXStep?: (step: 'sec-discovery' | 'download' | 'pdf-parse' | 'risk-excerpt') => void): Promise<RiskDocumentSet> {
     if (isBitcoinResearchPosition(position)) return this.collectBitcoin(signal, forceRefresh);

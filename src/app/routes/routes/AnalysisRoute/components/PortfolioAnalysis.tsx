@@ -40,6 +40,13 @@ const stageLabels: Record<PortfolioAnalysisProgress['stage'], string> = {
   correcting: 'Empfehlungen werden korrigiert und erneut geprüft',
   validating: 'Antwort und Quellen werden geprüft',
 };
+function analysisProgressLabel(progress: PortfolioAnalysisProgress): string {
+  const phase = progress.analysisPhase === 'holdings' ? 'Bestandsanalyse' : progress.analysisPhase === 'reinvestment' ? 'Wiederanlage' : undefined;
+  if (phase && progress.stage === 'analysis') return `${phase} läuft`;
+  if (phase && progress.stage === 'validating') return `${phase} wird geprüft`;
+  if (phase && progress.stage === 'correcting') return `${phase} wird korrigiert`;
+  return stageLabels[progress.stage];
+}
 const logRiskSteps: Record<NonNullable<PortfolioAnalysisProgress['activeRiskStep']>, string> = {
   'freshness-needed': 'Aktualitätsprüfung notwendig?',
   'freshness-check': 'Aktualität neu prüfen',
@@ -852,7 +859,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
           {analysisState.targetAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Einzelanalyse: {assets.find(asset => asset.ID === analysisState.targetAssetId)?.name || `Asset ${analysisState.targetAssetId}`}</p>}
           {progress.stage === 'prices' && progress.activeAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Kurs wird aktualisiert: {assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`}</p>}
           {analysisState.targetAssetId != null && <p className="mt-0 mb-1 text-xs text-gray-400">Erfolgreiche Online-Suchdaten je Asset werden 24 Stunden wiederverwendet, auch aus einer Gesamtanalyse. Bestände, Kurse und Anlageprofil werden bei jeder Empfehlung neu ausgewertet.</p>}
-          <p role="status" className="m-0 text-sm text-indigo-200">{stageLabels[progress.stage]}{progress.researchTotal ? ` · ${progress.researchCompleted ?? 0}/${progress.researchTotal} ${progress.stage === 'prices' ? 'Kurse' : progress.stage === 'ai-research' ? 'Gruppen' : progress.activeCandidateName ? 'Kaufideen' : 'Assets'} abgeschlossen` : ''}</p>
+          <p role="status" className="m-0 text-sm text-indigo-200">{analysisProgressLabel(progress)}{progress.researchTotal ? ` · ${progress.researchCompleted ?? 0}/${progress.researchTotal} ${progress.stage === 'prices' ? 'Kurse' : progress.stage === 'ai-research' ? 'Gruppen' : progress.activeCandidateName ? 'Kaufideen' : 'Assets'} abgeschlossen` : ''}</p>
           {progress.stage === 'risk-review' && progress.activeRiskStep && <p className="mt-1 mb-0 break-words text-xs text-sky-200">
             {progress.activeCandidateName ? `Kaufidee ${progress.activeCandidateName} · ` : progress.activeAssetId != null
               ? `${assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`} · ` : ''}
@@ -879,7 +886,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 <div className="min-w-0 [overflow-wrap:anywhere]">
                   {event ? <>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-400">
-                      <span>{stageLabels[event.stage] ?? 'Analyse'}</span>
+                      <span>{analysisProgressLabel(event) ?? 'Analyse'}</span>
                       {subject && <span className="font-semibold text-indigo-200">{subject}</span>}
                       {!!event.researchTotal && <span className="tabular-nums">{event.researchCompleted ?? 0}/{event.researchTotal} {event.activeCandidateName ? 'Kaufideen' : event.stage === 'ai-research' ? 'Gruppen' : event.stage === 'prices' ? 'Kurse' : 'Assets'} abgeschlossen</span>}
                     </div>

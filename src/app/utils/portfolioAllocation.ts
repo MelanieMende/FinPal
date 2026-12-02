@@ -69,7 +69,7 @@ function policy(request: PortfolioAnalysisRequest) {
  */
 export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, candidates: NewAssetRecommendation[] = [],
   locked?: { recommendations: AssetRecommendation[]; newAssetRecommendations?: NewAssetRecommendation[] },
-  decisions?: AssetRecommendation[], optimizedTargets?: Map<string, Target>): PortfolioAllocation {
+  decisions?: AssetRecommendation[], optimizedTargets?: Map<string, Target>, fixedSales: AssetRecommendation[] = []): PortfolioAllocation {
   const { weights, stockCap } = policy(request);
   const warnings: string[] = [];
   const policyCash = 100 - Object.values(weights).reduce((sum, n) => sum + n, 0);
@@ -100,6 +100,7 @@ export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, cand
   });
   const included = (request.targetAssetId === undefined ? candidates : locked?.newAssetRecommendations ?? []).filter(p => p.action === 'Kaufen');
   const lockedTrades = new Map<string, AssetRecommendation | NewAssetRecommendation>();
+  for (const sale of fixedSales) lockedTrades.set(String(sale.assetId), sale);
   if (request.targetAssetId !== undefined && locked) {
     for (const rec of locked.recommendations) if (rec.assetId !== request.targetAssetId) lockedTrades.set(String(rec.assetId), rec);
     for (const rec of included) lockedTrades.set(allocationCandidateKey(rec), rec);

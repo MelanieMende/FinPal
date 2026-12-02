@@ -50,8 +50,10 @@ it('validates narrative loss signs and reads dated principal repayments from the
     .not.toEqual(expect.arrayContaining([expect.objectContaining({ name: 'net-income' })]));
 });
 
-it('marks a dated liquidity outlook as reviewed uncertainty without claiming going concern', () => {
-  const outlook = 'Our management believes that our cash position as of December 31, 2025, the cash expected to be generated from our operations, and funds available from borrowings under our credit facilities will be sufficient to meet our working capital and capital expenditure requirements for at least the next 12 months from the date of this annual report.';
+it.each([
+  'Our management believes that our cash position as of December 31, 2025, the cash expected to be generated from our operations, and funds available from borrowings under our credit facilities will be sufficient to meet our working capital and capital expenditure requirements for at least the next 12 months from the date of this annual report.',
+  'The Company generates significant cash from operations and expects available cash and cash equivalents, future operating cash flows and its ability to issue debt to be sufficient to finance its foreseeable operating needs and other cash requirements in both the short-term and long-term.',
+])('marks a dated liquidity outlook as reviewed uncertainty without claiming going concern (%s)', outlook => {
   const reports = { ...set, documents: [{ ...document, excerpt: excerpt.replace('Management concluded there is no substantial doubt about going concern.', outlook) }] };
   const input = { ...assessment, checks: assessment.checks.filter(check => check.flag !== 'going-concern') };
   const result = validateRiskAssessment(position, reports, input);

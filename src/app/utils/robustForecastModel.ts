@@ -153,7 +153,7 @@ export function readFundamentalRisks(value: unknown, sources: AnalysisSource[]):
 
 export function buildRobustForecastAllocation(request: PortfolioAnalysisRequest, forecasts: ReturnForecast[] = [], candidates: NewAssetRecommendation[] = [],
   previous?: PortfolioAnalysisResult, decisions?: AssetRecommendation[], reviewedUnavailableKeys: string[] = [], fundamentals: FundamentalRiskAssessment[] = [],
-  frozenKeys: ReadonlySet<string> = new Set()): PortfolioAllocation {
+  frozenKeys: ReadonlySet<string> = new Set(), reinvestmentDecisions?: AssetRecommendation[]): PortfolioAllocation {
   const explicitBlockers = new Map(fundamentals.filter(item => item.decisionBlocker).map(item => [item.key, item.decisionBlocker!]));
   const allFrozen = new Set([...frozenKeys, ...explicitBlockers.keys()]);
   const supplied = new Map<string, ReturnForecast>();
@@ -200,7 +200,7 @@ export function buildRobustForecastAllocation(request: PortfolioAnalysisRequest,
     optimization: previous.allocationPlan.optimization && { ...previous.allocationPlan.optimization, forecasts: adjusted } } } : undefined;
   const concentrationKeys = new Set(fundamentals.filter(assessment => assessment.materialRisks.includes('concentration')).map(assessment => assessment.key));
   const plan = buildForecastAllocation(request, adjusted, modelCandidates, context, undefined, reviewedUnavailableKeys, riskModel,
-    { noIncreaseKeys: concentrationKeys, frozenKeys: allFrozen });
+    { noIncreaseKeys: concentrationKeys, frozenKeys: allFrozen, reinvestmentDecisions });
   const details: RobustModelDetails = { version: 3, decisionStatus: 'no-trades', covarianceStatus: measured ? 'measured-eur' : 'unavailable',
     observations: measured?.observations ?? 0, covarianceShrinkage: measured?.shrinkage ?? null, estimates, stressChecks: [], reviewReasons: [], scenarioTrades: [] };
   plan.optimization!.robust = details;
@@ -324,7 +324,7 @@ export function buildRobustForecastAllocation(request: PortfolioAnalysisRequest,
   if (assetSpecificBlocked.size && !globalReasons.length) {
     const nextFrozen = new Set([...frozenKeys, ...assetSpecificBlocked]);
     const partial = buildRobustForecastAllocation(request, forecasts, candidates, previous, decisions,
-      reviewedUnavailableKeys, fundamentals, nextFrozen);
+      reviewedUnavailableKeys, fundamentals, nextFrozen, reinvestmentDecisions);
     for (const key of assetSpecificBlocked) {
       const blocked = partial.positions.find(position => position.key === key);
       const original = plan.positions.find(position => position.key === key);
@@ -354,7 +354,7 @@ export function buildRobustForecastAllocation(request: PortfolioAnalysisRequest,
       return modeled ? { ...decision, action: 'Kaufen' as const, plannedAmountEUR: modeled.amountEUR, executionBlocker: null } : decision;
     });
     const accepted = buildForecastAllocation(request, adjusted, modelCandidates, context, executionDecisions, reviewedUnavailableKeys, riskModel,
-      { noIncreaseKeys: concentrationKeys, frozenKeys: allFrozen });
+      { noIncreaseKeys: concentrationKeys, frozenKeys: allFrozen, reinvestmentDecisions });
     const acceptedTrades = accepted.positions.filter(position => position.amountEUR !== null
       && (position.action === 'Kaufen' || position.action === 'Verkaufen'));
     accepted.optimization!.forecasts = plan.optimization!.forecasts;

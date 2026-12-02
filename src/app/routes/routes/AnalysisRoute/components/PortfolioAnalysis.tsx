@@ -246,8 +246,10 @@ export function RiskReview({ risk, openSource, onRefreshRisk, refreshDisabled, c
     && !reviewedResidual.includes(line) && !open.includes(line));
   const hasMaterial = risk.materialRisks.length > 0;
   const documentsChanged = risk.primaryDocumentsChanged === true;
-  const incomplete = documentsChanged || (risk.status === 'unknown' && risk.decisionReadiness !== 'reviewed-uncertainty');
-  const requiresManualReview = incomplete || open.length > 0;
+  const hasReviewedUncertainty = risk.decisionReadiness === 'reviewed-uncertainty';
+  const requiresManualReview = !!risk.decisionBlocker
+    || (!hasReviewedUncertainty && (risk.status === 'unknown' || open.length > 0));
+  const showOpenAsResidual = hasReviewedUncertainty && !documentsChanged && !risk.decisionBlocker;
   const tone = notReviewed ? {
     border: 'border-amber-400/30', background: 'bg-amber-500/5', text: 'text-amber-200', icon: 'warning-sign' as const,
     title: checkStatus ? 'Wird bearbeitet' : 'Noch nicht geprüft',
@@ -259,7 +261,7 @@ export function RiskReview({ risk, openSource, onRefreshRisk, refreshDisabled, c
     title: risk.decisionBlocker ? 'Konkreter Datenblocker' : 'Geprüft · offene Punkte',
   } : hasMaterial ? {
     border: 'border-amber-400/30', background: 'bg-amber-500/5', text: 'text-amber-200', icon: 'warning-sign' as const,
-    title: reviewedResidual.some(line => line.startsWith('Primärberichte:')) ? 'Wesentliche Risiken · Restunsicherheit' : 'Wesentliche Risiken',
+    title: hasReviewedUncertainty ? 'Wesentliche Risiken · geprüfte Restunsicherheit' : 'Wesentliche Risiken',
   } : risk.decisionReadiness === 'reviewed-uncertainty' ? {
     border: 'border-amber-400/30', background: 'bg-amber-500/5', text: 'text-amber-200', icon: 'warning-sign' as const,
     title: 'Geprüft mit Restunsicherheit',
@@ -284,8 +286,8 @@ export function RiskReview({ risk, openSource, onRefreshRisk, refreshDisabled, c
       Berichtsauszug neu geladen. Die SpaceX-Margenprüfung steht noch aus. Bitte hier „Risiken neu prüfen“ wählen.
     </div>}
     {notReviewed && !checkStatus && <p className="mx-3 mb-0 mt-2 text-xs text-gray-300">Für dieses Asset liegt noch keine inhaltliche Prüfung der Unternehmens- und Produktrisiken vor.</p>}
-    {!notReviewed && !!open.length && <div className="mx-3 mb-0 mt-2 rounded border border-amber-400/25 bg-amber-950/15 p-2.5 text-xs text-gray-200" aria-label="Offene Prüfpunkte">
-      <p className="m-0 font-bold text-amber-200">Offene Punkte</p>
+    {!notReviewed && !!open.length && <div className="mx-3 mb-0 mt-2 rounded border border-amber-400/25 bg-amber-950/15 p-2.5 text-xs text-gray-200" aria-label={showOpenAsResidual ? 'Geprüfte Restunsicherheit' : 'Offene Prüfpunkte'}>
+      <p className="m-0 font-bold text-amber-200">{showOpenAsResidual ? 'Geprüfte Restunsicherheit' : 'Offene Punkte'}</p>
       <ul className="mb-0 mt-1.5 space-y-1 pl-4">{open.map(line => <li key={line} className="break-words">{line}</li>)}</ul>
     </div>}
     {!notReviewed && reviewedResidual.some(line => line.startsWith('Primärberichte:')) && <p className="mx-3 mb-0 mt-2 text-xs text-amber-200">Ältere Berichte konnten nicht erneut geladen werden; ihre gespeicherten Stände wurden geprüft. Details stehen unter „Befunde anzeigen“.</p>}

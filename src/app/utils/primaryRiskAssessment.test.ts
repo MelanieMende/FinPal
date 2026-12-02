@@ -53,6 +53,7 @@ it('validates narrative loss signs and reads dated principal repayments from the
 it.each([
   'Our management believes that our cash position as of December 31, 2025, the cash expected to be generated from our operations, and funds available from borrowings under our credit facilities will be sufficient to meet our working capital and capital expenditure requirements for at least the next 12 months from the date of this annual report.',
   'The Company generates significant cash from operations and expects available cash and cash equivalents, future operating cash flows and its ability to issue debt to be sufficient to finance its foreseeable operating needs and other cash requirements in both the short-term and long-term.',
+  'We expect existing cash, cash flow from operations and our $11.7 billion of committed credit facilities will be adequate to meet our operating, investing, and financing activities for the foreseeable future.',
 ])('marks a dated liquidity outlook as reviewed uncertainty without claiming going concern (%s)', outlook => {
   const reports = { ...set, documents: [{ ...document, excerpt: excerpt.replace('Management concluded there is no substantial doubt about going concern.', outlook) }] };
   const input = { ...assessment, checks: assessment.checks.filter(check => check.flag !== 'going-concern') };
@@ -64,6 +65,26 @@ it.each([
   const explicit = validateRiskAssessment(position, { ...reports, documents: [{ ...reports.documents[0],
     excerpt: reports.documents[0].excerpt + ' There is substantial doubt about our ability to continue as a going concern.' }] }, input);
   expect(explicit.checks.find(check => check.flag === 'going-concern')?.reviewedResidual).toBeUndefined();
+});
+
+it('derives the operating margin from a reconciled income statement when the EBIT margin is defined as pre-tax', () => {
+  const table = [
+    'Three Months Ended', 'September 30,', '2026 2025', 'Revenues:',
+    'Total revenues 5,490.7 5,175.2', 'Expenses:', 'Total costs of revenues 2,965.2 2,836.1',
+    'Selling, general, and administrative expenses 1,062.8 1,006.3',
+    'Interest expense 148.1 135.4', 'Total expenses 4,176.1 3,977.8',
+  ].join('\n');
+  const reportedMargin = 'EBIT Margin 26.5 % 25.3 %';
+  const reports = { ...set, documents: [{ ...document, period: '2026-09-30',
+    excerpt: `${table}\nEarnings Before Income Taxes ("EBIT") and Adjusted EBIT\n${reportedMargin}` }] };
+  const input = { metrics: [{ name: 'operating-margin', value: 26.5, unit: '%',
+    period: '3 Monate bis 2026-09-30', documentIndex: 0, quote: reportedMargin }] };
+  const result = validateRiskAssessment(position, reports, input);
+  expect(result.metrics).toEqual([expect.objectContaining({ name: 'operating-margin', value: 26.64,
+    period: '3 Monate bis 2026-09-30', calculation: 'operating-costs' })]);
+  expect(result.gaps).not.toContainEqual(expect.stringMatching(/^operating-margin:/));
+  reports.documents[0].excerpt = reports.documents[0].excerpt.replace('4,176.1', '4,200.0');
+  expect(validateRiskAssessment(position, reports, input).metrics).toEqual([]);
 });
 
 it('accepts only a concrete data blocker tied to an unknown check', () => {

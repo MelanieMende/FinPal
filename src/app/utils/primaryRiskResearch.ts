@@ -6,7 +6,7 @@ import { bitcoinMiCarSource, bitcoinMiningPoolSource, bitcoinPrimarySources, ger
   isBitcoinResearchPosition, knownResearchSources } from './portfolioResearch';
 import { TradeRepublicContractDocumentStore } from './tradeRepublicContractDocuments';
 import { TradeRepublicSessionRequiredError } from './tradeRepublicSession';
-import { managementLiquidityOutlook } from './assetRiskPolicy';
+import { managementLiquidityOutlook, operatingLiquidityOutlook } from './assetRiskPolicy';
 
 export interface RiskDocument {
   source: AnalysisSource;
@@ -249,6 +249,7 @@ const PRODUCT_HOSTS = ['ishares.com', 'blackrock.com', 'vanguard.co.uk', 'vangua
   'apollo.com', 'treasurydirect.gov'];
 const officialProductHost = (host: string) => PRODUCT_HOSTS.some(domain => host === domain || host.endsWith(`.${domain}`));
 const keywordGroups = [
+  operatingLiquidityOutlook,
   managementLiquidityOutlook,
   /\b(?:issued|placed|issuance of)\b[\s\S]{0,100}?\b(?:bonds?|notes?)\b[\s\S]{0,180}?\b(?:maturing|matures?|maturity|due)\b[\s\S]{0,60}?\b20\d{2}\b/ig,
   /we believe[^.]{0,500}?(?:cash|liquidity|financial resources)[^.]{0,500}?(?:sufficient|adequate)[^.]{0,350}?(?:12|twelve)\s+months[^.]*\./ig,

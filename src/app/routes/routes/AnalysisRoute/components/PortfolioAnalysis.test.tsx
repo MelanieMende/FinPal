@@ -305,12 +305,15 @@ it('separates material risk findings from the recommendation blocker', () => {
       'Gewinn oder Verlust: kein wesentliches Risiko belegt (Quartalsgewinn belegt.)',
       'Marge: Risiko belegt (Die berichtete EBIT-Marge beträgt 3,1 %.)',
       'Fortführung: offen (Kein überprüfbarer Befund mit Textstelle.)',
+      'Finanzschulden: Keine periodisierte Zahl mit überprüfbarer Textstelle.',
       'Periodengewinn: 123 EUR Mio., Periode Q2 2026',
     ].join('\n'), sources: [{ title: 'Lufthansa Quartalsbericht', url: 'https://example.com/lufthansa.pdf' }] }}
   openSource={jest.fn()} />);
   const review = screen.getByRole('region', { name: 'Unternehmens- und Produktrisiken' });
   expect(review).toHaveClass('border-amber-400/30');
-  expect(within(review).getByText('Wesentliche Risiken')).toBeInTheDocument();
+  expect(within(review).getByText('Wesentliche Risiken · geprüfte Restunsicherheit')).toBeInTheDocument();
+  expect(within(review).getByText(/^Finanzschulden: Keine periodisierte Zahl/)).toBeVisible();
+  expect(within(review).queryByText('Offene Punkte')).not.toBeInTheDocument();
   const findings = within(review).getByText('Befunde anzeigen').closest('details');
   expect(findings).not.toHaveAttribute('open');
   fireEvent.click(within(review).getByText('Befunde anzeigen'));
@@ -561,7 +564,7 @@ it('shows documented risks and the cached older-report uncertainty without calli
   const risk: import('../../../../utils/robustForecastModel').FundamentalRiskAssessment = { key: '1', status: 'unknown', decisionReadiness: 'reviewed-uncertainty',
     materialRisks: ['financing', 'regulatory'], sources: [], rationale: 'Finanzierung: Risiko belegt (Anleihe.)\nRegulatorische Risiken: Risiko belegt (Exportkontrollen.)\nPrimärberichte: geprüfte Restunsicherheit (Älterer Bericht aus Cache.)' };
   render(<RiskReview risk={risk} openSource={jest.fn()} />);
-  expect(screen.getByText('Wesentliche Risiken · Restunsicherheit')).toBeInTheDocument();
+  expect(screen.getByText('Wesentliche Risiken · geprüfte Restunsicherheit')).toBeInTheDocument();
   expect(screen.getByText(/Ältere Berichte konnten nicht erneut geladen werden/)).toBeInTheDocument();
   expect(screen.queryByText('Geprüft · offene Punkte')).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('Befunde anzeigen'));

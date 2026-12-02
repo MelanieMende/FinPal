@@ -5,7 +5,7 @@ import type { AnalysisPosition, AnalysisSource } from './portfolioAnalysis';
 import { eltifProductTerms } from './eltifProductTerms';
 import type { FundamentalRiskAssessment } from './robustForecastModel';
 import type { RiskDocument, RiskDocumentSet } from './primaryRiskResearch';
-import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, managementLiquidityOutlook, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
+import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, managementLiquidityOutlook, operatingLiquidityOutlook, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
 import { bitcoinMiCarSource, bitcoinMiningPoolSource, germanPrivateCryptoTaxSources, isBitcoinResearchPosition } from './portfolioResearch';
 import { currentBitcoinProductDocumentsReview, type InvestorContext } from './investorFacts';
 
@@ -78,6 +78,7 @@ export interface RiskMetric {
   period: string;
   documentIndex: number;
   quote: string;
+  calculation?: 'operating-costs';
 }
 export interface PrimaryRiskRecord {
   key: string;
@@ -112,8 +113,8 @@ export const riskAssessmentSchema = (position: Pick<AnalysisPosition, 'isin' | '
 });
 
 const normalized = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
-function validQuote(quote: unknown, document: RiskDocument | undefined): quote is string {
-  return !!document && typeof quote === 'string' && quote.trim().length >= 12 && quote.length <= 400 &&
+function validQuote(quote: unknown, document: RiskDocument | undefined, maxLength = 400): quote is string {
+  return !!document && typeof quote === 'string' && quote.trim().length >= 12 && quote.length <= maxLength &&
     normalized(document.excerpt).includes(normalized(quote));
 }
 function qualifyCachedReportFailures(position: AnalysisPosition, record: PrimaryRiskRecord, documents: RiskDocument[]): PrimaryRiskRecord {
@@ -124,7 +125,8 @@ function qualifyCachedReportFailures(position: AnalysisPosition, record: Primary
     && record.checks.length === requiredChecks.length && record.checks.every(check => check.finding !== 'unknown' && check.documentIndex !== null
       && validQuote(check.quote, documents[check.documentIndex]));
   const completeMetrics = riskMetricsForPosition(position).every(name => record.metrics.some(metric => metric.name === name
-    && Number.isInteger(metric.documentIndex) && validQuote(metric.quote, documents[metric.documentIndex]) && quoteSupportsMetric(metric)));
+    && Number.isInteger(metric.documentIndex) && validQuote(metric.quote, documents[metric.documentIndex], metric.calculation ? 1200 : 400)
+    && quoteSupportsMetric(metric)));
   const failedDocuments = failedUrls.map(url => documents.find(document => document.source.url === url));
   const newer = documents.some(document => !failedUrls.includes(document.source.url) && !!document.period
     && Number.isFinite(Date.parse(document.period)) && Number.isFinite(document.freshnessCheckedAt)
@@ -185,7 +187,25 @@ function quoteContainsValue(quote: string, value: number): boolean {
   });
 }
 
+function operatingMarginFromTable(text: string) {
+  const table = /\b(three|six|nine|twelve) months ended\s+([A-Za-z]+\s+\d{1,2}),?\s+(20\d{2})\s+20\d{2}\s+revenues:\s+[^…]{0,500}?\btotal revenues\s+\$?\s*([\d,.]+)[^\n]*\n[^…]{0,400}?\btotal costs of revenues\s+\$?\s*([\d,.]+)[^\n]*\n\s*selling, general,? and administrative expenses\s+\$?\s*([\d,.]+)[^\n]*\n\s*interest expense\s+\$?\s*([\d,.]+)[^\n]*\n\s*total expenses\s+\$?\s*([\d,.]+)/i.exec(text);
+  if (!table) return null;
+  const date = Date.parse(`${table[2]}, ${table[3]} UTC`);
+  const amounts = table.slice(4);
+  const [revenue, costs, administration, interest, total] = amounts.map(value => Number(value.replace(/,/g, '')));
+  const roundingTolerance = amounts.slice(1).reduce((sum, token) => sum + 0.5 * 10 ** -(token.split('.')[1]?.length ?? 0), 0);
+  if (!Number.isFinite(date) || !(revenue > 0) || !(Math.abs(costs + administration + interest - total) <= roundingTolerance + 1e-8)) return null;
+  const months = { three: 3, six: 6, nine: 9, twelve: 12 }[table[1].toLowerCase()];
+  return {
+    date: new Date(date).toISOString().slice(0, 10),
+    months,
+    value: Math.round(10000 * (revenue - costs - administration) / revenue) / 100,
+    quote: table[0],
+  };
+}
+
 function quoteSupportsMetric(metric: RiskMetric): boolean {
+  if (metric.calculation === 'operating-costs') return operatingMarginFromTable(metric.quote)?.value === metric.value;
   const loss = metric.name === 'net-income'
     ? /\bnet loss(?: attributable to .{1,125}?)?\s+(?:was|of|amounted to)\s+(?:[A-Z]{3}\s*|[$€£]\s*)?([\d,.]+)\s*(?:million|billion|thousand)\b/i
     : metric.name === 'operating-margin' && /\boperating loss margin\s+(?:was|of)\s+([\d,.]+)\s*(?:%|percent\b)/i;
@@ -194,7 +214,7 @@ function quoteSupportsMetric(metric: RiskMetric): boolean {
   return quoteContainsValue(metric.quote, metric.value);
 }
 
-/** Extract only unambiguous, dated narrative evidence; never infer debt from trade payables. */
+/** Enrich issuer checks with dated and verifiable evidence from the source excerpts. */
 function enrichStockDocumentEvidence(position: AnalysisPosition, record: PrimaryRiskRecord, documents: RiskDocument[]): PrimaryRiskRecord {
   if (position.type !== 'Stock') return record;
   const datedEvidence = documents.flatMap((doc, index) => {
@@ -211,21 +231,32 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
   if (continuity && record.decisionBlocker?.flag !== 'going-concern'
     && !documents.some(doc => riskEvidenceTerms['going-concern'].test(doc.excerpt))) {
     const outlooks = datedEvidence.flatMap(({ doc, index, date }) => {
-      const quote = managementLiquidityOutlook.exec(doc.excerpt)?.[0];
-      return validQuote(quote, doc) && !/\b(?:may not|not be|cannot|insufficient|inadequate)\b/i.test(quote)
+      const quote = (managementLiquidityOutlook.exec(doc.excerpt) ?? operatingLiquidityOutlook.exec(doc.excerpt))?.[0];
+      return validQuote(quote, doc, 650) && !/\b(?:may not|not be|cannot|insufficient|inadequate)\b/i.test(quote)
         ? [{ documentIndex: index, quote, date }] : [];
     });
     const outlook = outlooks[0];
     if (outlook && (!continuity.reviewedResidual || continuity.quote !== outlook.quote || continuity.documentIndex !== outlook.documentIndex)) {
       const horizon = /\b(?:12|twelve)\s+months\b/i.test(outlook.quote)
-        ? 'für mindestens zwölf Monate' : 'für den kurz- und langfristigen Finanzbedarf';
+        ? 'für mindestens zwölf Monate' : /for the foreseeable future/i.test(outlook.quote)
+          ? 'für die absehbare Zukunft' : 'für den kurz- und langfristigen Finanzbedarf';
       const reason = `Das Primärdokument mit Stand ${outlook.date} enthält einen positiven Liquiditätsausblick des Managements ${horizon}. Eine ausdrückliche Fortführungsbeurteilung fehlt.`;
       checks = checks.map(check => check === continuity
         ? { ...check, documentIndex: outlook.documentIndex, quote: outlook.quote, reason, reviewedResidual: true } : check);
-      gaps = gaps.map(gap => gap.startsWith('going-concern:') ? 'going-concern: ' + reason : gap);
+      gaps = [...gaps.filter(gap => !gap.startsWith('going-concern:')), 'going-concern: ' + reason];
     }
   }
   const lowMargin = checks.find(check => check.flag === 'low-margin' && check.finding === 'unknown');
+  if (!metrics.some(metric => metric.name === 'operating-margin')) {
+    for (const { doc, index } of latest) {
+      const margin = operatingMarginFromTable(doc.excerpt);
+      if (!margin || margin.date !== latestPeriod || !validQuote(margin.quote, doc, 1200)) continue;
+      metrics = [...metrics, { name: 'operating-margin', value: margin.value, unit: '%',
+        period: `${margin.months} Monate bis ${margin.date}`, documentIndex: index, quote: margin.quote, calculation: 'operating-costs' }];
+      gaps = gaps.filter(gap => !gap.startsWith('operating-margin:'));
+      break;
+    }
+  }
   const regulatory = checks.find(check => check.flag === 'regulatory' && check.finding === 'unknown');
   if (regulatory && record.decisionBlocker?.flag !== 'regulatory'
     && /(?:kein|nicht).{0,90}(?:konkret|aktuell|schadensereignis)|(?:konkret|aktuell|schadensereignis).{0,90}nicht belegt/i.test(regulatory.reason)) {
@@ -950,10 +981,15 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
     && checks.find(check => check.flag === 'concentration')?.finding !== 'unknown')
     gaps.push('concentration: Beobachtete Pool-Blockanteile belegen nicht, wer die Hashing-Leistung tatsächlich kontrolliert.');
   const metrics: RiskMetric[] = Array.isArray(value.metrics) ? value.metrics.flatMap((item: RiskMetric) => {
+    const document = set.documents[item?.documentIndex];
+    const preTaxMargin = item?.name === 'operating-margin' && typeof item.quote === 'string'
+      && (/\b(?:earnings before (?:income )?tax(?:es)?|pre[- ]tax) margin\b/i.test(item.quote)
+        || (/\bEBIT Margin\b/i.test(item.quote)
+          && /earnings before income taxes\s*\(\s*["“]?EBIT["”]?\s*\)/i.test(document?.excerpt ?? '')));
     const marginEvidence = !!item && Number.isInteger(item.documentIndex)
       && validSpaceXOperatingMarginMetric(position, item)
       && validSpaceXOperatingMarginEvidence(item.quote, set.documents[item.documentIndex]);
-    if (!item || !riskMetricsForPosition(position).includes(item.name) || !Number.isFinite(item.value)
+    if (!item || preTaxMargin || !riskMetricsForPosition(position).includes(item.name) || !Number.isFinite(item.value)
       || typeof item.unit !== 'string' || typeof item.period !== 'string' || !item.period.trim()
       || !Number.isInteger(item.documentIndex)
       || (!validQuote(item.quote, set.documents[item.documentIndex]) && !marginEvidence)
@@ -1160,7 +1196,7 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     return `${check.flag === 'identity' && record.checks.some(item => item.flag === 'protocol') ? 'Netzwerk und Coin' : riskCheckLabels[check.flag]}: ${check.notApplicable ? 'nicht anwendbar' : (isReviewedApolloField(check) || reviewedBitcoinConcentration(check) || check.reviewedResidual) ? 'geprüfte Restunsicherheit' : findings[check.finding]} (${shorten(reason, 400)})`;
   }) : [];
   const metrics = record.metrics.map(metric =>
-    `${metricLabels[metric.name] ?? metric.name}: ${metric.value} ${metric.unit}, Periode ${metric.period}`);
+    `${metricLabels[metric.name] ?? metric.name}${metric.calculation === 'operating-costs' ? ' (aus Umsatz und operativen Kosten berechnet)' : ''}: ${metric.value} ${metric.unit}, Periode ${metric.period}`);
   const checkedUnknown = new Set(record.checks.filter(check => check.finding === 'unknown').map(check => check.flag));
   const gaps = record.sources.length ? record.gaps.filter(gap => !checkedUnknown.has(gap.split(':', 1)[0] as RiskCheckName))
     : record.gaps.filter(gap => !/^(?:loss-making|low-margin|underwriting|solvency|financing|going-concern|regulatory|net-income|operating-margin|combined-ratio|solvency-ratio|cash|debt-maturities):/.test(gap));

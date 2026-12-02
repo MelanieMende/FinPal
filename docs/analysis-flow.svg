@@ -130,8 +130,8 @@
   <text x="600" y="1203" text-anchor="middle" class="node-text">Fonds: Aufsicht · Leihe · Derivate getrennt prüfen</text>
   <text x="600" y="1222" text-anchor="middle" class="small">BTC-Unterlagen: Bestätigung höchstens 3 Monate gültig</text>
 
-  <text x="600" y="1239" text-anchor="middle" class="small">KI-Fehler bei identischen Berichten:</text>
-  <text x="600" y="1254" text-anchor="middle" class="small">Belegten Befund erhalten und Prüfung erneut ermöglichen</text>
+  <text x="600" y="1239" text-anchor="middle" class="small">Operative Marge ggf. aus belegten Tabellenwerten berechnen</text>
+  <text x="600" y="1254" text-anchor="middle" class="small">KI-Fehler bei gleichen Berichten: Befund erhalten</text>
   <path d="M600 1260 V1280" class="edge"/>
   <polygon points="600,1282 790,1342 600,1402 410,1342" class="decision"/>
   <text x="600" y="1334" text-anchor="middle" class="node-title">Gezielte Nachprüfung nötig?</text>
@@ -166,7 +166,7 @@
   <path d="M600 1390 V1420" class="edge"/>
   <rect x="430" y="1422" width="340" height="118" rx="14" class="warning"/>
   <text x="600" y="1453" text-anchor="middle" class="node-title">Restunsicherheit</text>
-  <text x="600" y="1475" text-anchor="middle" class="small">Datierter Liquiditätsausblick stützt Teilbefund</text>
+  <text x="600" y="1475" text-anchor="middle" class="small">Liquiditätsausblick bei offener Fortführung</text>
   <text x="600" y="1494" text-anchor="middle" class="small">Restunsicherheit auch neben belegten Risiken</text>
   <text x="600" y="1513" text-anchor="middle" class="small">Offener NAV / Währungsmix: Empfehlung möglich</text>
   <text x="600" y="1532" text-anchor="middle" class="small">Handelsbetrag und Ausführung separat prüfen</text>

@@ -276,6 +276,7 @@ ipcMain.handle('trade-republic:forget-contract-documents', () => {
   return true;
 });
 ipcMain.handle('trade-republic:quotes', async () => tradeRepublicSync.getCachedQuotes());
+ipcMain.handle('trade-republic:open-orders', () => tradeRepublicSync.getOpenOrdersState());
 let euroRatesPromise: ReturnType<typeof fetchEuroExchangeRates> | undefined;
 let euroRatesRequestedAt = 0;
 ipcMain.handle('market:eur-exchange-rates', async () => {

@@ -6,8 +6,9 @@ import TableCell from '../../../../../components/Table/TableCell/TableCell';
 import * as assetsSelector from '../../../../../store/assets/assets.selectors';
 import NewAssetButton from './components/NewAssetButton';
 import AssetListSumRow from './components/AssetListSumRow';
+import type { useTradeRepublicOpenOrders } from '../../../../../utils/useTradeRepublicOpenOrders';
 
-export default function AnalysisRoute(props: { assets?: Asset[]; newAssetType?: Asset['type']; newAssetLabel?: string; variant?: 'realEstate' }) {
+export default function AnalysisRoute(props: { assets?: Asset[]; newAssetType?: Asset['type']; newAssetLabel?: string; variant?: 'realEstate'; openOrders?: ReturnType<typeof useTradeRepublicOpenOrders> }) {
 
 	const storedAssets = useAppSelector(state => state.assets)
 	const assets = props.assets ?? storedAssets
@@ -92,21 +93,18 @@ export default function AnalysisRoute(props: { assets?: Asset[]; newAssetType?: 
 						{sum_gain_loss > 0 ? '+' : ''}{euroFormatter.format(sum_gain_loss)}
 					</TableCell>}
 				</AssetListSumRow>
-        <AssetListRows assets={sorted_Assets}/>
+				{sorted_Assets.map((asset, index) => <AssetListItem
+					key={asset.ID}
+					i={index + 1}
+					asset={asset}
+					openOrders={props.openOrders?.byAsset.get(asset.ID)}
+					ordersFetchedAt={props.openOrders?.fetchedAt}
+					hideRealizedGainLoss={isRealEstateView}
+					showPropertyValuationButton={isRealEstateView}
+				/>)}
       </tbody>
     </Table>
 	);
 
-	function AssetListRows(props:{assets:Asset[]}):JSX.Element {
-		return <>{
-			props.assets.map((asset, i) => (<AssetListItem
-				key={"asset-" + asset.ID}
-				i={i+1}
-				asset={asset}
-				hideRealizedGainLoss={isRealEstateView}
-				showPropertyValuationButton={isRealEstateView}
-			/>))
-		}</>
-	}
 }
 

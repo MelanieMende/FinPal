@@ -17,6 +17,7 @@ import { formatSyncTime } from '../../../utils/syncTimestamps';
 import { recordImportActivity } from '../../../utils/importActivity';
 import { importTradeRepublicCash } from '../../../utils/importTradeRepublicCash';
 import type { TradeRepublicUnsupportedRecord } from '../../../utils/tradeRepublicSync';
+import { assignTradeRepublicOpenOrders } from '../../../utils/tradeRepublicOpenOrders';
 import './ImportRoute.css';
 
 export default function ImportRoute() {
@@ -186,8 +187,17 @@ export default function ImportRoute() {
             }
             const cashRecords = result.cashRecords ?? [];
             const nextUnsupportedRecords = result.unsupportedRecords ?? [];
-            if (!result.records.length && !result.quotes.length && !cashRecords.length && !nextUnsupportedRecords.length) {
-                throw new Error(`Keine importierbaren Transaktionen empfangen (${result.skipped} Buchungen übersprungen). Die bisherige Liste bleibt erhalten.`);
+            const orderCount = result.openOrders?.orders.length ?? 0;
+            const orderCoverage = result.openOrders?.coverage;
+            const unassignedCount = result.openOrders ? assignTradeRepublicOpenOrders(result.openOrders.orders, assets).unassigned.length : 0;
+            const orderMessage = result.openOrderError
+                ? ` ${result.openOrderError}${result.openOrders ? ' Letzter Orderstand vom ' + formatSyncTime(result.openOrders.fetchedAt) + '.' : ''}`
+                : result.openOrders ? orderCoverage?.ordersRead === 0
+                    ? ` Trade Republic hat für ${orderCoverage.depots === 1 ? 'ein Depot' : `${orderCoverage.depots} Depots`} keine Orderdaten geliefert.`
+                    : ` ${orderCount === 1 ? '1 offene Order' : `${orderCount} offene Orders`} abgerufen${unassignedCount ? `, davon ${unassignedCount} ohne eindeutige Asset-Zuordnung` : ''}.`
+                : '';
+            if (!result.records.length && !result.quotes.length && !cashRecords.length && !nextUnsupportedRecords.length && (!result.openOrders || result.openOrderError)) {
+                throw new Error(`Keine importierbaren Transaktionen empfangen (${result.skipped} Buchungen übersprungen). Die bisherige Liste bleibt erhalten.${orderMessage}`);
             }
             // Persist before updating Redux so a renderer reload between both
             // operations cannot lose an otherwise successful broker response.
@@ -221,7 +231,7 @@ export default function ImportRoute() {
 			const quoteMessage = result.quoteError
 				? ` ${result.quoteError}${result.quotes.length ? ' Der letzte gespeicherte Trade-Republic-Kurs bleibt aktiv.' : ' Yahoo Finance bleibt als Kursquelle aktiv.'}`
 				: ` ${result.quotes.length} Trade-Republic-Kurs(e) aktualisiert.`;
-            setTrMessage(`${result.records.length} Transaktion(en) geladen${result.skipped ? `, ${result.skipped} nicht unterstützte Buchung(en) übersprungen` : ''}. ${cashImport.imported} Cash-Umsätze automatisch importiert${cashImport.existing ? `, ${cashImport.existing} bereits vorhanden` : ''}.${quoteMessage}`);
+            setTrMessage(`${result.records.length} Transaktion(en) geladen${result.skipped ? `, ${result.skipped} nicht unterstützte Buchung(en) übersprungen` : ''}. ${cashImport.imported} Cash-Umsätze automatisch importiert${cashImport.existing ? `, ${cashImport.existing} bereits vorhanden` : ''}.${quoteMessage}${orderMessage}`);
         } catch (syncError) {
             setTrMessage(syncError instanceof Error ? syncError.message : 'Synchronisierung fehlgeschlagen.');
         } finally {

@@ -10,7 +10,12 @@ import * as assetCreationReducer from '../../../../../../store/assetCreation/ass
 import * as assetReducer from '../../../../../../store/assets/assets.reducer';
 import { formatHousePriceIndexPeriod, germanHousePriceIndexSource } from '../../../../../../utils/germanHousePriceIndex';
 
-export default function AssetListItem(props: {i: number, asset:Asset, hideRealizedGainLoss?: boolean; showPropertyValuationButton?: boolean}) {
+import TradeRepublicOrderList from '../../../../../../components/TradeRepublicOrderList';
+import type { TradeRepublicOpenOrder } from '../../../../../../utils/tradeRepublicOpenOrders';
+
+export default function AssetListItem(props: {i: number, asset:Asset, hideRealizedGainLoss?: boolean; showPropertyValuationButton?: boolean;
+	openOrders?: TradeRepublicOpenOrder[]; ordersFetchedAt?: string;
+}) {
 
   const dispatch = useAppDispatch();
 	const transactions = useAppSelector(state => state.transactions);
@@ -113,6 +118,7 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 						event.stopPropagation();
 					openAssetOverlay();
 				}} />
+				<TradeRepublicOrderList orders={props.openOrders} fetchedAt={props.ordersFetchedAt} />
 			</TableCell>
 
 			{/* Last successful AI analysis */}

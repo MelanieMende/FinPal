@@ -80,6 +80,7 @@ contextBridge.exposeInMainWorld('API', {
   previewTradeRepublicOrder: (draft: import('./app/utils/tradeRepublicTrading').TradeDraft) => ipcRenderer.invoke('trade-republic:trading-preview', draft),
   submitTradeRepublicOrder: (id: string, confirmed: boolean) => ipcRenderer.invoke('trade-republic:trading-submit', id, confirmed),
   getTradeRepublicOrders: (accountNumber: string) => ipcRenderer.invoke('trade-republic:trading-orders', accountNumber),
+  getTradeRepublicOpenOrders: () => ipcRenderer.invoke('trade-republic:open-orders'),
   getTradeRepublicStatus: () => ipcRenderer.invoke('trade-republic:status'),
   syncTradeRepublic: (args: { phone?: string; pin?: string; remember?: boolean }) =>
     ipcRenderer.invoke('trade-republic:sync', args),

@@ -10,6 +10,7 @@ import { tradeRepublicTradingWorker } from './tradeRepublicTradingWorker';
 import { tradeRepublicPortfolioExport } from './tradeRepublicPortfolioExport';
 import { tradeRepublicTransactionExport } from './tradeRepublicTransactionExport';
 import { TradeRepublicContractDocumentStore } from './tradeRepublicContractDocuments';
+import { parseOpenOrdersExport, TradeRepublicOrderExportError, type TradeRepublicOpenOrdersSnapshot, type TradeRepublicOpenOrdersState } from './tradeRepublicOpenOrders';
 
 const UV_VERSION = '0.11.30';
 const UV_WINDOWS_X64_SHA256 = 'be8d78c992312212e5cc05e9f9de3fa996db73b7c86a186dfb9231eb9f91d33e';
@@ -211,6 +212,7 @@ export class TradeRepublicSync {
   private tradingSessionGeneration = 0;
   private readonly runnerDir: string;
   private readonly quoteCacheFile: string;
+  private readonly openOrdersFile: string;
   private readonly syncStatusFile: string;
   private readonly contractDocuments: TradeRepublicContractDocumentStore;
   constructor(userDataPath: string) {
@@ -218,19 +220,22 @@ export class TradeRepublicSync {
     this.tradingSession = new TradeRepublicSessionStore(userDataPath, safeStorage);
     this.runnerDir = path.join(userDataPath, 'tools', `uv-${UV_VERSION}`);
     this.quoteCacheFile = path.join(userDataPath, 'trade-republic-quotes.json');
+    this.openOrdersFile = path.join(userDataPath, 'trade-republic-open-orders.json');
     this.syncStatusFile = path.join(userDataPath, 'trade-republic-sync-status.json');
     this.contractDocuments = new TradeRepublicContractDocumentStore(userDataPath);
   }
-  getLastSyncAt(): string | undefined {
+  private getStoredSyncStatus(): { lastSyncAt?: string; openOrderError?: string } {
     try {
-      const value = JSON.parse(fs.readFileSync(this.syncStatusFile, 'utf8')) as { lastSyncAt?: unknown };
-      return typeof value.lastSyncAt === 'string' && Number.isFinite(Date.parse(value.lastSyncAt))
-        ? value.lastSyncAt : undefined;
-    } catch {
-      // Before sync status was stored separately, a successful portfolio
-      // export already recorded its time in the quote cache.
-      return this.getCachedQuotes().fetchedAt;
-    }
+      const value = JSON.parse(fs.readFileSync(this.syncStatusFile, 'utf8'));
+      return {
+        lastSyncAt: typeof value.lastSyncAt === 'string' && Number.isFinite(Date.parse(value.lastSyncAt)) ? value.lastSyncAt : undefined,
+        openOrderError: typeof value.openOrderError === 'string' ? value.openOrderError : undefined,
+      };
+    } catch { return {}; }
+  }
+
+  getLastSyncAt(): string | undefined {
+    return this.getStoredSyncStatus().lastSyncAt ?? this.getCachedQuotes().fetchedAt;
   }
   hasSavedCredentials(): boolean { return fs.existsSync(this.credentialsFile) && safeStorage.isEncryptionAvailable(); }
   clearTradingSession(): void { this.tradingSessionGeneration++; this.tradingSession.clear(); }
@@ -265,8 +270,36 @@ export class TradeRepublicSync {
   }
   getStoredBitcoinContractCount(): number { return this.contractDocuments.getStoredCount(); }
   forgetBitcoinContractDocuments(): void { this.contractDocuments.clear(); }
+  getCachedOpenOrders(): TradeRepublicOpenOrdersSnapshot | undefined {
+    try {
+      const snapshot = JSON.parse(fs.readFileSync(this.openOrdersFile, 'utf8')) as TradeRepublicOpenOrdersSnapshot;
+      if (Array.isArray(snapshot.orders) && Number.isFinite(Date.parse(snapshot.fetchedAt))
+        && (snapshot.orders.length > 0 || (snapshot.coverage?.depots ?? 0) > 0)) return snapshot;
+    } catch { /* No readable local snapshot yet. */ }
+    return undefined;
+  }
+
+  getOpenOrdersState(): TradeRepublicOpenOrdersState {
+    const snapshot = this.getCachedOpenOrders();
+    const status = this.getStoredSyncStatus();
+    const error = status.openOrderError ?? (!snapshot && status.lastSyncAt
+      ? 'Für den letzten Import liegt kein bestätigter Orderstand vor.' : undefined);
+    return { snapshot, error };
+  }
+
+  private saveOpenOrders(snapshot: TradeRepublicOpenOrdersSnapshot): void {
+    const previous = this.getCachedOpenOrders();
+    if (previous && Date.parse(previous.fetchedAt) > Date.parse(snapshot.fetchedAt)) return;
+    const temporary = this.openOrdersFile + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(snapshot), { mode: 0o600 });
+      fs.renameSync(temporary, this.openOrdersFile);
+    } finally { fs.rmSync(temporary, { force: true }); }
+  }
+
   async sync(credentials: TradeRepublicCredentials | null, remember: boolean): Promise<TradeRepublicParseResult & {
     quotes: TradeRepublicQuote[]; quotesFetchedAt?: string; quoteError?: string; lastSyncAt: string;
+    openOrders?: TradeRepublicOpenOrdersSnapshot; openOrderError?: string;
   }> {
     const login = credentials?.phone && credentials?.pin ? credentials : this.readCredentials();
     if (!login) throw new Error('Bitte Telefonnummer und PIN eingeben.');
@@ -304,11 +337,21 @@ export class TradeRepublicSync {
         quoteError = error instanceof Error ? error.message : 'Trade-Republic-Kurse konnten nicht geladen werden.';
       }
 
+      let openOrderError: string | undefined;
+      try {
+        const orderExport = path.join(tempDir, 'portfolio.orders.json');
+        this.saveOpenOrders(parseOpenOrdersExport(JSON.parse(fs.readFileSync(orderExport, 'utf8'))));
+      } catch (error) {
+        openOrderError = error instanceof TradeRepublicOrderExportError
+          ? error.message : 'Beim Import wurde kein auswertbarer Orderstand gespeichert.';
+      }
+
       if (remember && credentials) this.saveCredentials(credentials);
       const quoteCache = this.getCachedQuotes();
       const lastSyncAt = new Date().toISOString();
-      fs.writeFileSync(this.syncStatusFile, JSON.stringify({ lastSyncAt }));
-      return { ...result, quotes: quoteCache.quotes, quotesFetchedAt: quoteCache.fetchedAt, quoteError, lastSyncAt };
+      fs.writeFileSync(this.syncStatusFile, JSON.stringify({ lastSyncAt, openOrderError }));
+      return { ...result, quotes: quoteCache.quotes, quotesFetchedAt: quoteCache.fetchedAt, quoteError, lastSyncAt,
+        openOrders: this.getCachedOpenOrders(), openOrderError };
     } finally { fs.rmSync(tempDir, { recursive: true, force: true }); }
   }
   async createTradingProcess(requireStoredSession = false) {

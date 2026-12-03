@@ -5,6 +5,8 @@ import { ANALYSIS_TIMEOUT_MS, DEFAULT_ANALYSIS_MODEL, buildAnalysisPositions, va
 import type { ChatGptModel, ChatGptStatus } from '../../../../utils/chatGptAuth';
 import { analyzePortfolio, refreshPortfolioForecast, refreshPortfolioPrimaryRisk, refreshPortfolioResearch, setAnalysisOpen, clearAnalysisResult } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import { formatSyncTime } from '../../../../utils/syncTimestamps';
+import { useTradeRepublicOpenOrders } from '../../../../utils/useTradeRepublicOpenOrders';
+import TradeRepublicOrderList, { TradeRepublicOrderSyncStatus } from '../../../../components/TradeRepublicOrderList';
 import { assessQuoteFreshness, isMarketClosedInfo } from '../../../../utils/quoteFreshness';
 import { isDescriptiveRiskInfo, RISK_REVIEW_RECOMMENDATION_DEFERRED, RISK_REVIEW_DEFERRED_RATIONALE } from '../../../../utils/analysisMessages';
 import { isEltif, assessNavFreshness, type NavEvidence } from '../../../../utils/eltifValuation';
@@ -563,6 +565,7 @@ function readProfile(): ProfileForm {
 
 export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }: { priceUpdatedAt: string | null; standalone?: boolean }) {
   const assets = useAppSelector(state => state.assets);
+  const openOrders = useTradeRepublicOpenOrders(assets);
   const transactions = useAppSelector(state => state.transactions);
   const database = useAppSelector(state => state.appState.database || '');
   const { facts: investorFacts, save: saveInvestorFacts, error: investorFactsError } = useInvestorFacts(database, assets);
@@ -852,6 +855,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     rationale: 'Für dieses aktuell gehaltene Asset liegt in der gespeicherten Analyse kein Einzelbefund vor. Starte die Portfolioanalyse erneut, um einen Befund zu erstellen.',
     risk: 'Kein assetbezogener KI-Risikotext verfügbar.', sourceIndexes: [],
   }) : [];
+  const assetsWithRecommendationCards = new Set(heldRecommendations.map(rec => rec.assetId));
+  const otherAssetsWithOrders = assets.filter(asset => openOrders.byAsset.has(asset.ID) && !assetsWithRecommendationCards.has(asset.ID));
 
   return (
     <Card className="glass-card analysis-form mb-6" data-testid="portfolio-analysis">
@@ -881,6 +886,14 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         </div>
       </div>}
       {open && <div id="portfolio-analysis-content" className="mt-5 space-y-4">
+        <TradeRepublicOrderSyncStatus {...openOrders} />
+        {!!otherAssetsWithOrders.length && <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+          {otherAssetsWithOrders.map(asset => <article key={asset.ID} className="min-w-0 rounded-lg border border-white/10 p-4">
+            <p className="m-0 break-words text-sm font-bold text-white">{asset.name || asset.isin}</p>
+            <TradeRepublicOrderList orders={openOrders.byAsset.get(asset.ID)} fetchedAt={openOrders.fetchedAt} />
+          </article>)}
+        </div>}
+        <TradeRepublicOrderList orders={openOrders.unassigned} fetchedAt={openOrders.fetchedAt} unassigned />
         <p className="text-xs text-gray-400">Analysiert werden alle {positions.length} gehaltenen Anlagepositionen, unabhängig vom aktiven Asset-Type-Filter. Zusätzlich werden passende Assets außerhalb deines Portfolios recherchiert. Empfehlungen sind eine Entscheidungshilfe und führen keine Trades aus.</p>
         {analysisState.log && <details open className="min-w-0 rounded-lg border border-white/10 bg-slate-950/30 p-3 text-xs text-gray-300">
           <summary className="cursor-pointer font-bold text-indigo-200">{analysisState.log.status === 'running' ? 'Protokoll der laufenden Analyse' : 'Protokoll der letzten Analyse'}</summary>
@@ -1114,6 +1127,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 {savedRecommendation || freshnessBlocked || reportsNeedReload || recommendationCategory(rec, savedRisk).riskBlocked ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} freshnessBlocked={freshnessBlocked} reportsNeedReload={reportsNeedReload} />
                   : <span className="text-xs font-semibold text-amber-200">Noch nicht analysiert</span>}
               </div>
+              <TradeRepublicOrderList orders={openOrders.byAsset.get(rec.assetId)} fetchedAt={openOrders.fetchedAt} />
               <section aria-label={`${result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'} für ${assetName}`} className="mt-3 min-w-0 rounded border border-indigo-400/20 bg-indigo-500/5 p-3">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <p className="m-0 text-xs font-bold text-indigo-200">{result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'}</p>

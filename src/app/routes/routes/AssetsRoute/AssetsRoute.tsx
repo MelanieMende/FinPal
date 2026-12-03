@@ -13,6 +13,8 @@ import { changeSelectedTab } from '../../../store/appState/appState.reducer';
 import { formatSyncTime } from '../../../utils/syncTimestamps';
 import { useMarketPriceUpdatedAt } from '../../../utils/useMarketPriceUpdatedAt';
 import type { TradeRepublicQuoteCache } from '../../../utils/tradeRepublicSync';
+import { useTradeRepublicOpenOrders } from '../../../utils/useTradeRepublicOpenOrders';
+import TradeRepublicOrderList, { TradeRepublicOrderSyncStatus } from '../../../components/TradeRepublicOrderList';
 
 const assetTypes: { type: Asset['type']; label: string; icon?: IconName; symbol?: string }[] = [
 	{ type: 'Stock', label: 'Aktie', icon: 'chart' },
@@ -32,6 +34,7 @@ export const ASSET_TYPE_FILTER_KEY = 'finpal.assets.selectedType.v1';
 export default function AnalysisRoute() {
 	const dispatch = useAppDispatch();
 	const assets = useAppSelector(state => state.assets);
+	const openOrders = useTradeRepublicOpenOrders(assets);
 	const selectedTab = useAppSelector(state => state.appState.selectedTab);
 	const totalLiquidity = useAppSelector(selectTotalLiquidity);
 	const [brokerCache, setBrokerCache] = useState<TradeRepublicQuoteCache | null>(null);
@@ -190,11 +193,13 @@ export default function AnalysisRoute() {
 					</div>
 				</div>
 				<div className="px-4 py-3 border-b border-white/5"><TradeRepublicTradeDialog assets={assets}/></div>
+				<div className="px-4"><TradeRepublicOrderSyncStatus {...openOrders} /></div>
 				<div className="overflow-x-auto">
-					<AssetList assets={filteredAssets}/>
+				<AssetList assets={filteredAssets} openOrders={openOrders}/>
 				</div>
 			</Card>
 
+			<TradeRepublicOrderList orders={openOrders.unassigned} fetchedAt={openOrders.fetchedAt} unassigned />
 			<CreateAndEditAssetOverlay />
 		</div>
 	);

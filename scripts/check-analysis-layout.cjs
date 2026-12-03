@@ -100,6 +100,9 @@ async function checkInChromium(html, output) {
           root.querySelectorAll('[data-testid="candidate-market-quote"]').forEach(quote => {
             if (quote.scrollWidth > quote.clientWidth + 1) errors.push('Candidate quote exceeds its container');
           });
+          root.querySelectorAll('section[aria-label^="Offene"][aria-label*="Orders"]').forEach(orders => {
+            if (orders.scrollWidth > orders.clientWidth + 1) errors.push('Open orders exceed their container');
+          });
           root.querySelectorAll('[role="tablist"][aria-label="Analysehinweise"]').forEach(tablist => {
             const tabs = [...tablist.querySelectorAll('[role="tab"]')];
             if (tabs.length !== 2) errors.push('Analysis messages do not have two tabs');
@@ -160,6 +163,9 @@ async function checkInChromium(html, output) {
           const suffix = zoom === 1 ? '' : '-125';
           const screenshot = await window.webContents.capturePage();
           fs.writeFileSync(path.join(output, 'analysis-900' + suffix + '.png'), screenshot.toPNG());
+          await scrollToSection('section[aria-label="Offene Trade-Republic-Orders"]');
+          const ordersScreenshot = await window.webContents.capturePage();
+          fs.writeFileSync(path.join(output, 'open-orders-900' + suffix + '.png'), ordersScreenshot.toPNG());
           await scrollToSection('section[aria-label="Primärberichte"]:last-child');
           const primaryScreenshot = await window.webContents.capturePage();
           fs.writeFileSync(path.join(output, 'primary-documents-900' + suffix + '.png'), primaryScreenshot.toPNG());
@@ -238,6 +244,7 @@ async function buildAndCheck() {
     import { AIConnectionSettings } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
     import { AssetResearchIndicator, PrimaryDocumentsIndicator } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
     import CreateAndEditAssetOverlay from './src/app/routes/routes/AssetsRoute/components/CreateAndEditAssetOverlay';
+    import TradeRepublicOrderList, { TradeRepublicOrderSyncStatus } from './src/app/components/TradeRepublicOrderList';
     import * as appStateReducer from './src/app/store/appState/appState.reducer';
     import * as assetCreationReducer from './src/app/store/assetCreation/assetCreation.reducer';
     import { readInvestorFacts, saveInvestorFacts } from './src/app/utils/investorFacts';
@@ -294,6 +301,16 @@ async function buildAndCheck() {
         portfolioAnalysis: { ...state.portfolioAnalysis, provider, result } });
       const loaded = Date.now() - 3600000;
       return renderToStaticMarkup(<Provider store={store}><div data-testid="portfolio-analysis"><PortfolioAnalysis standalone priceUpdatedAt={null} />
+        <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+          <article className="min-w-0 rounded-lg border border-white/10 p-4">
+            <TradeRepublicOrderSyncStatus fetchedAt="2026-12-03T10:00:00Z" error="Trade Republic hat die Depotliste für den Orderabruf in einem unbekannten Format geliefert." />
+            <TradeRepublicOrderList fetchedAt="2026-12-03T10:00:00Z" orders={[
+              { id: 'limit-sale', mode: 'limit', side: 'sell', currency: 'EUR', remainingQuantity: 12345.12345678, limit: 1234567.89 },
+              { id: 'stop', mode: 'stopMarket', side: 'sell', currency: 'EUR', remainingQuantity: 23456.12345678, stop: 123456.78 },
+            ]} />
+            <TradeRepublicOrderList unassigned orders={[{ id: 'LongOrderIdentifier'.repeat(12) }]} />
+          </article>
+        </div>
         <section aria-label="Webrecherche Layoutprüfung" className="min-w-0 space-y-3 rounded-lg border border-white/10 p-4">
           <AssetResearchIndicator status={{ assetId: 1, fetchedAt: new Date(loaded).toISOString(), expiresAt: new Date(loaded + 86400000).toISOString() }} now={Date.now()} />
           <AssetResearchIndicator status={{ assetId: 2, fetchedAt: null, expiresAt: null }} now={Date.now()} />

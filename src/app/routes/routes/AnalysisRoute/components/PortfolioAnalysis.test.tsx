@@ -49,6 +49,29 @@ async function openAISettings() {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'KI-Einstellungen' })); });
 }
 
+it.each([false, true])('displays broker orders by asset with and without a saved analysis (%s)', async (saved) => {
+  const held = { ...assets[0], isin: 'US0000000001' };
+  const prospective = { ...assets[2], isin: 'US0000000002', name: 'Kaufziel' };
+  window.API.getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:00:00Z', orders: [
+    { id: 'sale', isin: held.isin, side: 'sell', remainingQuantity: 1 },
+    { id: 'buy', isin: prospective.isin, side: 'buy', remainingQuantity: 3 },
+  ] } });
+  const store = setupStore({ assets: [held, prospective] });
+  if (saved) {
+    const report = await window.API.analyzePortfolio!({} as never);
+    const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = {
+      provider: 'api', positions: buildAnalysisPositions([held, prospective]), priceUpdatedAt: null,
+      profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 },
+    };
+    store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: '' }, 'initial', { request, snapshot: '' }));
+  }
+  render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store });
+  const sale = await screen.findByText('Verkauf · 1 offen');
+  expect(sale.closest('article')).toHaveTextContent(held.name);
+  expect(screen.getByText('Kauf · 3 offen').closest('article')).toHaveTextContent(prospective.name);
+  expect(screen.getAllByRole('region', { name: 'Offene Trade-Republic-Orders' })).toHaveLength(2);
+});
+
 it('shows cached search results for a held asset without a saved recommendation', async () => {
   const report = await window.API.analyzePortfolio!({} as never);
   report.mode = 'ai';

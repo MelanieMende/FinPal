@@ -6,11 +6,32 @@ import { MARKET_PRICE_UPDATED_AT_KEY, MARKET_PRICE_UPDATED_EVENT } from '../../.
 describe('AssetsRoute component', () => {
 	const originalSaveSelectedTab = window.API.saveSelectedTab;
 	const originalGetTradeRepublicQuotes = window.API.getTradeRepublicQuotes;
+	const originalGetTradeRepublicOpenOrders = window.API.getTradeRepublicOpenOrders;
 	beforeEach(() => localStorage.removeItem(ASSET_TYPE_FILTER_KEY));
 	afterEach(() => {
 		localStorage.removeItem(ASSET_TYPE_FILTER_KEY);
 		window.API.saveSelectedTab = originalSaveSelectedTab;
 		window.API.getTradeRepublicQuotes = originalGetTradeRepublicQuotes;
+		window.API.getTradeRepublicOpenOrders = originalGetTradeRepublicOpenOrders;
+	});
+
+	it('shows open orders at the matching asset even before the first purchase is executed', async () => {
+		window.API.getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:00:00Z', orders: [
+			{ id: 'buy', isin: 'US0000000001', side: 'buy', mode: 'limit', remainingQuantity: 2, limit: 80, currency: 'EUR' },
+			{ id: 'other', isin: 'US0000000002' },
+		] } });
+		render(<AssetsRoute />, { preloadedState: { assets: [
+			{ ID: 1, name: 'Kaufziel', type: 'Stock', isin: 'US0000000001', current_shares: 0 } as Asset,
+		] } });
+		const row = screen.getByRole('row', { name: /Kaufziel/ });
+		expect(await within(row).findByText(/Kauf · Limitorder · 2 offen · Limit 80,00/)).toBeInTheDocument();
+		expect(screen.getByRole('region', { name: 'Offene Orders ohne eindeutige Asset-Zuordnung' })).toHaveTextContent('US0000000002');
+	});
+
+	it('shows why the order list could not be updated', async () => {
+		window.API.getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ error: 'Zeitüberschreitung beim Abrufen offener Orders.' });
+		render(<AssetsRoute />, { preloadedState: { assets: [] } });
+		expect(await screen.findByText('Zeitüberschreitung beim Abrufen offener Orders.')).toHaveAttribute('role', 'status');
 	});
 
 	it('places the four overview cards above the asset types and uses broker positions without cash', async () => {

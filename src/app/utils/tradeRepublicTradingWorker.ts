@@ -1,4 +1,6 @@
-// Only this worker talks to the broker. Preview commands never create orders.
+import { tradeRepublicBrokerQueries } from './tradeRepublicBrokerQueries';
+
+// Only this worker can send order instructions. Preview commands never create orders.
 export const tradeRepublicTradingWorker = String.raw`
 import asyncio
 import base64
@@ -49,18 +51,10 @@ async def query(payload):
     except TradeRepublicError as error:
         raise BrokerRequestFailure(payload.get('type', ''), error) from None
 
+${tradeRepublicBrokerQueries}
+
 async def broker_query(payload):
-    sid = await tr.subscribe(payload)
-    try:
-        while True:
-            received, _, data = await asyncio.wait_for(tr.recv(), 20)
-            if received == sid:
-                return data
-    finally:
-        try:
-            await tr.unsubscribe(sid)
-        except Exception:
-            pass
+    return await broker_subscription(tr, payload)
 
 def export_session():
     return [{'name': c.name, 'value': c.value, 'domain': c.domain, 'path': c.path, 'secure': c.secure, 'expires': c.expires, 'rest': c._rest, 'domainSpecified': c.domain_specified, 'domainInitialDot': c.domain_initial_dot} for c in tr._websession.cookies if not c.is_expired() and (c.domain.lstrip('.') == 'traderepublic.com' or c.domain.endswith('.traderepublic.com'))]
@@ -168,7 +162,7 @@ async def handle(command):
             request['lastClientPrice'] = data['price']
         return await query(request)
     if operation == 'orders':
-        return {'active': await query({'type': 'orders', 'terminated': False, 'secAccNo': data['accountNumber']}), 'terminated': await query({'type': 'orders', 'terminated': True, 'secAccNo': data['accountNumber']})}
+        return {'active': await query(orders_subscription(data['accountNumber'])), 'terminated': await query(orders_subscription(data['accountNumber'], terminated=True))}
     raise ValueError('UNSUPPORTED_OPERATION')
 
 def broker_get_json(stage, url, params):

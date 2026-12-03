@@ -27,6 +27,7 @@ declare global {
       previewTradeRepublicOrder?(draft:import('./app/utils/tradeRepublicTrading').TradeDraft):Promise<import('./app/utils/tradeRepublicTrading').TradePreview>,
       submitTradeRepublicOrder?(id:string,confirmed:boolean):Promise<import('./app/utils/tradeRepublicTrading').TradeReceipt>,
       getTradeRepublicOrders?(accountNumber:string):Promise<{orders:unknown;receipts:import('./app/utils/tradeRepublicTrading').TradeReceipt[]}>,
+      getTradeRepublicOpenOrders?():Promise<import('./app/utils/tradeRepublicOpenOrders').TradeRepublicOpenOrdersState>,
       getTradeRepublicStatus?():Promise<{runnerAvailable:boolean; hasSavedCredentials:boolean; lastSyncAt?:string;
         storedBitcoinContractDocuments?:number; contractDocumentsError?:string}>,
       syncTradeRepublic?(args:{phone?:string; pin?:string; remember?:boolean}):Promise<{
@@ -35,6 +36,7 @@ declare global {
         unsupportedRecords:import('./app/utils/tradeRepublicSync').TradeRepublicUnsupportedRecord[];
         skipped:number; quotes:import('./app/utils/tradeRepublicSync').TradeRepublicQuote[];
         quotesFetchedAt?:string; quoteError?:string; lastSyncAt?:string;
+        openOrders?:import('./app/utils/tradeRepublicOpenOrders').TradeRepublicOpenOrdersSnapshot; openOrderError?:string;
       }>,
       forgetTradeRepublicContractDocuments?():Promise<boolean>,
       getTradeRepublicQuotes?():Promise<import('./app/utils/tradeRepublicSync').TradeRepublicQuoteCache>,

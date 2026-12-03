@@ -99,6 +99,38 @@ describe('ImportRoute asset mapping', () => {
         await waitFor(() => expect(screen.getByTestId('trade-republic-last-sync')).toHaveTextContent('01.10.26'));
     });
 
+    it('accepts an order-only sync without adding pending bookings', async () => {
+        window.API = {
+            sendToDB: jest.fn(),
+            getTradeRepublicStatus: jest.fn().mockResolvedValue({ runnerAvailable: true, hasSavedCredentials: true }),
+            syncTradeRepublic: jest.fn().mockResolvedValue({
+                records: [], cashRecords: [], unsupportedRecords: [], quotes: [], skipped: 0,
+                openOrders: { fetchedAt: '2026-12-03T10:00:00Z', orders: [{ id: 'order-1', isin: 'US0000000001' }] },
+            }),
+        };
+        const { store } = render(<ImportRoute />);
+        fireEvent.click(screen.getByRole('button', { name: /Jetzt synchronisieren/i }));
+        expect(await screen.findByText(/1 offene Order abgerufen, davon 1 ohne eindeutige Asset-Zuordnung/)).toBeInTheDocument();
+        expect(store.getState().import.pendingRecords).toEqual([]);
+    });
+
+    it.each([
+        [0, /Trade Republic hat für ein Depot keine Orderdaten geliefert/],
+        [2, /0 offene Orders abgerufen/],
+    ])('reports an empty result according to the number of order records received (%d)', async (ordersRead, message) => {
+        window.API = {
+            sendToDB: jest.fn(),
+            getTradeRepublicStatus: jest.fn().mockResolvedValue({ runnerAvailable: true, hasSavedCredentials: true }),
+            syncTradeRepublic: jest.fn().mockResolvedValue({
+                records: [], cashRecords: [], unsupportedRecords: [], quotes: [], skipped: 0,
+                openOrders: { fetchedAt: '2026-12-03T10:00:00Z', orders: [], coverage: { depots: 1, ordersRead } },
+            }),
+        };
+        render(<ImportRoute />);
+        fireEvent.click(screen.getByRole('button', { name: /Jetzt synchronisieren/i }));
+        expect(await screen.findByText(message)).toBeInTheDocument();
+    });
+
     it('imports broker cash automatically while leaving a matching manual deposit untouched', async () => {
         const cash = [{ date: '2025-04-23', type: 'Deposit', amount: 100 }];
         const sendToDB = jest.fn(async (sql: string) => {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeLegacyTradeRepublicQuote, parsePytrJsonLines, parsePytrPortfolioCsv, TradeRepublicSync } from './tradeRepublicSync';
+import { assignTradeRepublicOpenOrders } from './tradeRepublicOpenOrders';
 
 jest.mock('electron', () => ({ safeStorage: {} }));
 
@@ -25,6 +26,74 @@ it('does not request Trade Republic timeline documents during a regular sync', a
 
     expect(commands.some(args => args[1] === 'dl_docs')).toBe(false);
     expect(result).not.toHaveProperty('contractDocuments');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('preserves the local order snapshot on failure and clears it after a successful empty response', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-tr-orders-'));
+  try {
+    const sync = new TradeRepublicSync(root);
+    const login = { phone: '+49123456789', pin: '1234' };
+    const fetchedAt = '2026-12-03T10:00:00Z';
+    const items = [
+      { id: 'limit-sale', instrumentId: ' us0000000001 ', side: 'SELL', orderType: 'LIMIT', quantity: '2', remainingQuantity: '1.25', limit: '100', currency: 'EUR' },
+      { orderId: 'no-local-asset', isin: 'US0000000002' },
+      { orderId: 'ambiguous-asset', isin: 'US0000000003' },
+      { orderId: 'conflicting-identifiers', isin: 'US0000000001', instrumentId: 'US0000000003' },
+    ];
+    let orderExport: unknown = { fetchedAt, pages: [{ orders: items }, { data: [items[0]] }], coverage: { depots: 2, ordersRead: 5 } };
+    Object.defineProperty(sync, 'ensureRunner', { value: async () => 'uvx' });
+    Object.defineProperty(sync, 'runPytrCommand', { value: async (
+      _runner: string, _args: string[], _isolatedHome: string, expectedFile: string,
+    ) => {
+      if (expectedFile.endsWith('.csv')) {
+        fs.writeFileSync(path.join(path.dirname(expectedFile), 'portfolio.orders.json'), JSON.stringify(orderExport));
+        throw new Error('Quotes failed');
+      }
+      fs.writeFileSync(expectedFile, '');
+    } });
+
+    const first = await sync.sync(login, false);
+    expect(first.quoteError).toBe('Quotes failed');
+    expect(first.openOrderError).toBeUndefined();
+    const orders = first.openOrders!.orders;
+    expect(orders).toHaveLength(4);
+    expect(orders[0]).toMatchObject({ side: 'sell', mode: 'limit', quantity: 2, remainingQuantity: 1.25, limit: 100, currency: 'EUR' });
+    const assets = [{ ID: 1, isin: 'US0000000001' }, { ID: 2, isin: 'US0000000003' }, { ID: 3, isin: 'us0000000003' }] as Asset[];
+    const assignments = assignTradeRepublicOpenOrders(orders, assets);
+    expect([...assignments.byAsset.keys()]).toEqual([1]);
+    expect(assignments.unassigned.map(order => order.id)).toEqual(['no-local-asset', 'ambiguous-asset', 'conflicting-identifiers']);
+    expect(new TradeRepublicSync(root).getCachedOpenOrders()).toEqual(first.openOrders);
+
+    orderExport = { fetchedAt, pages: [{ items: [] }, {}] };
+    const failed = await sync.sync(login, false);
+    expect(failed.openOrderError).toBeDefined();
+    expect(failed.openOrders).toEqual(first.openOrders);
+    expect(new TradeRepublicSync(root).getOpenOrdersState()).toEqual({ snapshot: first.openOrders, error: failed.openOrderError });
+
+    orderExport = { error: 'orders-http-403' };
+    expect((await sync.sync(login, false)).openOrderError).toContain('HTTP 403');
+
+    const coverage = { depots: 1, ordersRead: 2 };
+    orderExport = { fetchedAt: '2026-12-03T10:05:00Z', pages: [{ items: [] }], coverage };
+    expect((await sync.sync(login, false)).openOrders?.orders).toEqual([]);
+    expect(new TradeRepublicSync(root).getOpenOrdersState()).toEqual({ snapshot: { orders: [], fetchedAt: '2026-12-03T10:05:00Z', coverage } });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('does not present a legacy empty order snapshot as a confirmed empty order list', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-tr-legacy-orders-'));
+  try {
+    const lastSyncAt = '2026-12-03T10:00:00Z';
+    fs.writeFileSync(path.join(root, 'trade-republic-sync-status.json'), JSON.stringify({ lastSyncAt }));
+    fs.writeFileSync(path.join(root, 'trade-republic-open-orders.json'), JSON.stringify({ fetchedAt: lastSyncAt, orders: [] }));
+    const state = new TradeRepublicSync(root).getOpenOrdersState();
+    expect(state.snapshot).toBeUndefined();
+    expect(state.error).toBeDefined();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -27,13 +27,13 @@ it('places AI indicators immediately after the name and matches recommendations 
   store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: 'snapshot' }, 'first', args));
   await act(async () => { render(<AssetList />, { store }); });
   const headers = screen.getAllByRole('columnheader');
-  expect(headers.map(header => header.textContent).slice(2, 5)).toEqual(['Name', 'KI', 'Shares']);
+  expect(headers.map(header => header.textContent).slice(0, 4)).toEqual(['ID', 'Name', 'KI', 'Shares']);
   for (const rec of report.recommendations) {
     const row = screen.getByTestId('asset-row-' + rec.assetId);
     const cells = within(row).getAllByRole('cell');
     expect(cells).toHaveLength(headers.length);
-    expect(cells[2]).toHaveTextContent('Asset ' + rec.assetId);
-    const indicator = within(cells[3]).getByRole('img', { name: 'KI-Empfehlung: ' + rec.action });
+    expect(cells[1]).toHaveTextContent('Asset ' + rec.assetId);
+    const indicator = within(cells[2]).getByRole('img', { name: 'KI-Empfehlung: ' + rec.action });
     expect(indicator).toHaveAttribute('title', expect.stringContaining(rec.rationale));
     expect(indicator).toHaveAttribute('title', expect.stringContaining('KI-Analyse vom'));
   }

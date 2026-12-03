@@ -19,6 +19,7 @@ import { PrimaryRiskResearch, type RiskDocumentSet } from './primaryRiskResearch
 import { PortfolioResearchCache, RESEARCH_POLICY } from './portfolioResearchCache';
 import { buildResearchSecurities } from './portfolioResearch';
 import { RISK_REVIEW_DEFERRED_RATIONALE } from './analysisMessages';
+import { buildOpenOrderAssets } from './openOrderAnalysis';
 
 jest.mock('electron', () => ({ safeStorage: {
   isEncryptionAvailable: jest.fn(() => true),
@@ -88,6 +89,41 @@ it('assesses a new ETF from its exact issuer document and saves the candidate re
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-ai-test-')); jest.clearAllMocks(); });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+it.each([true, false])('reviews open orders independently of holdings and restores their decisions (%s)', async (withHoldings) => {
+  const asset = { ID: 2, name: 'Order ETF', type: 'ETF', isin: newAsset.isin, symbol: 'ORDER', current_shares: 0,
+    price: 42, currencySymbol: '€' } as Asset;
+  const held = { ID: 1, name: 'Asset', type: 'Stock', isin: 'US0000000001', symbol: 'HELD', current_shares: 2,
+    price: 50, currencySymbol: '€' } as Asset;
+  const openOrderAssets = buildOpenOrderAssets(withHoldings ? [held, asset] : [asset], [
+    { id: 'keep', isin: asset.isin, side: 'buy', mode: 'limit', limit: 40, remainingQuantity: 2, currency: 'EUR' },
+    { id: 'change', isin: asset.isin, side: 'buy', mode: 'limit', limit: 20, remainingQuantity: 3, currency: 'EUR' },
+    { id: 'missing-stop', isin: asset.isin, side: 'buy', mode: 'stopMarket', remainingQuantity: 1 },
+    { id: 'sell', isin: held.isin, side: 'sell', mode: 'limit', limit: 70, remainingQuantity: 1, currency: 'EUR' },
+  ]);
+  const firstBuyIndex = withHoldings ? 1 : 0;
+  const fetcher = apiResponsesWithUnavailableDocuments(new Response(JSON.stringify(research)),
+    ...(withHoldings ? [structuredResponse({ ...report, newAssetRecommendations: [] })] : []),
+    structuredResponse({ reviews: [
+      { orderIndex: firstBuyIndex + 1, decision: 'Beibehalten', rationale: 'Das Limit passt zum Profil [0].', sourceIndexes: [0] },
+      { orderIndex: firstBuyIndex, decision: 'Ändern', rationale: 'Das Limit überprüfen [0].', sourceIndexes: [0] },
+      ...(withHoldings ? [{ orderIndex: 0, decision: 'Stornieren', rationale: 'Die Abwägung spricht für den Bestand [0].', sourceIndexes: [0] }] : []),
+    ] }));
+  const forecast = jest.fn(async position => position.id === asset.ID ? returnForecastFixture(String(asset.ID)) : null);
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, forecast);
+  service.saveKey('sk-testOnlyNotARealKey');
+  const analyzed = await service.analyze({ ...noCandidateRequest, positions: buildAnalysisPositions(withHoldings ? [held] : []), openOrderAssets });
+  expect(analyzed.recommendations.map(rec => rec.assetId)).toEqual(withHoldings ? [1] : []);
+  expect(analyzed.allocationPlan?.positions.some(position => position.assetId === 2)).toBe(withHoldings ? false : undefined);
+  expect(analyzed.fundingCheck?.buyAmountEUR ?? 0).toBe(0);
+  expect(analyzed.openOrderForecasts?.map(item => item.key)).toEqual([String(asset.ID)]);
+  expect(forecast.mock.calls.filter(([position]) => position.id === asset.ID)).toHaveLength(1);
+  expect(analyzed.openOrderReviews?.map(review => review.decision)).toEqual([
+    ...(withHoldings ? ['Stornieren'] : []), 'Ändern', 'Beibehalten', 'Prüfen',
+  ]);
+  expect(analyzed.openOrderReviews?.[firstBuyIndex + 2]?.rationale).toContain('Auslösekurs');
+  expect(new PortfolioAnalysisService(dir, jest.fn()).getLastResult()?.report.openOrderReviews).toEqual(analyzed.openOrderReviews);
+});
 
 it('stores the FinancialFilings key encrypted separately and removes it', () => {
   const service = new PortfolioAnalysisService(dir, jest.fn());

@@ -3,6 +3,7 @@ import { validInvestorContext, type InvestorContext } from './investorFacts';
 import { isCurrentlyHeldAsset } from './heldAssets';
 import { validDecisionDetails, type DecisionDetails } from './decisionProfile';
 import { eltifProductTerms, validEltifProductTerms, type EltifProductTerms } from './eltifProductTerms';
+import type { OpenOrderAnalysisAsset, OpenOrderReview } from './openOrderAnalysis';
 
 export const DEFAULT_ANALYSIS_MODEL = 'gpt-5.4-mini';
 export const ANALYSIS_TIMEOUT_MS = 10 * 60 * 1000;
@@ -45,6 +46,7 @@ export interface PortfolioAnalysisRequest {
   provider: 'chatgpt' | 'api';
   model?: string;
   positions: AnalysisPosition[];
+  openOrderAssets?: OpenOrderAnalysisAsset[];
   profile: InvestmentProfile;
   priceUpdatedAt: string | null;
 }
@@ -85,6 +87,8 @@ export interface PortfolioAnalysisResult {
   infos?: string[];
   warnings: string[];
   recommendations: AssetRecommendation[];
+  openOrderReviews?: OpenOrderReview[];
+  openOrderForecasts?: import('./portfolioForecastOptimization').ReturnForecast[];
   newAssetRecommendations?: NewAssetRecommendation[];
   sources: AnalysisSource[];
   generatedAt: string;
@@ -108,29 +112,30 @@ export interface NewAssetRecommendation {
 
 const finiteOrNull = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
-// Send only currently held positions, without transactions or personal comments.
 export function buildAnalysisPositions(assets: Asset[]): AnalysisPosition[] {
-  return assets.filter(asset => asset.type !== 'RealEstate' && isCurrentlyHeldAsset(asset)).map(asset => {
-    const invest = finiteOrNull(asset.current_invest);
-    const flow = finiteOrNull(asset.current_sum_in_out);
-    const dividends = finiteOrNull(asset.dividends_earned) ?? 0;
-    const price = finiteOrNull(asset.price);
-    const identity = { isin: asset.isin || '', type: asset.type || 'Stock' };
-    const terms = eltifProductTerms(identity);
-    const base = {
-      id: asset.ID, name: asset.name || '', symbol: asset.symbol || '', isin: asset.isin || '',
-      type: asset.type || 'Stock', shares: asset.current_shares,
-      price: asset.quote?.valuationCurrency === 'unknown' ? null : price !== null && price > 0 ? price : null,
-      // Do not assume that every unlabelled quote is in EUR.
-      currency: asset.quote?.valuationCurrency || (asset.currencySymbol === '€' ? 'EUR' : asset.currencySymbol || 'unknown'),
-      quote: asset.quote, ...(asset.bondHolding ? { bondHolding: asset.bondHolding } : {}),
-      currencyExposure: asset.type === 'Bond' && asset.bondHolding?.source === 'user-confirmed'
-        ? { kind: 'direct-nominal' as const, currency: asset.bondHolding.currency, source: 'user-confirmed' as const } : 'unknown' as const,
-      costBasis: invest === null ? null : Math.abs(invest),
-      dividendsEarned: dividends, realizedGainLoss: flow === null || invest === null ? null : flow - invest + dividends,
-    };
-    return { ...base, ...(terms ? { eltifProductTerms: terms } : {}) };
-  });
+  return assets.filter(asset => asset.type !== 'RealEstate' && isCurrentlyHeldAsset(asset)).map(buildAnalysisPosition);
+}
+
+export function buildAnalysisPosition(asset: Asset): AnalysisPosition {
+  const invest = finiteOrNull(asset.current_invest);
+  const flow = finiteOrNull(asset.current_sum_in_out);
+  const dividends = finiteOrNull(asset.dividends_earned) ?? 0;
+  const price = finiteOrNull(asset.price);
+  const identity = { isin: asset.isin || '', type: asset.type || 'Stock' };
+  const terms = eltifProductTerms(identity);
+  const base = {
+    id: asset.ID, name: asset.name || '', symbol: asset.symbol || '', isin: asset.isin || '',
+    type: asset.type || 'Stock', shares: Math.max(0, finiteOrNull(asset.current_shares) ?? 0),
+    price: asset.quote?.valuationCurrency === 'unknown' ? null : price !== null && price > 0 ? price : null,
+    // Do not assume that every unlabelled quote is in EUR.
+    currency: asset.quote?.valuationCurrency || (asset.currencySymbol === '€' ? 'EUR' : asset.currencySymbol || 'unknown'),
+    quote: asset.quote, ...(asset.bondHolding ? { bondHolding: asset.bondHolding } : {}),
+    currencyExposure: asset.type === 'Bond' && asset.bondHolding?.source === 'user-confirmed'
+      ? { kind: 'direct-nominal' as const, currency: asset.bondHolding.currency, source: 'user-confirmed' as const } : 'unknown' as const,
+    costBasis: invest === null ? null : Math.abs(invest),
+    dividendsEarned: dividends, realizedGainLoss: flow === null || invest === null ? null : flow - invest + dividends,
+  };
+  return { ...base, ...(terms ? { eltifProductTerms: terms } : {}) };
 }
 
 export function validateAnalysisRequest(request: PortfolioAnalysisRequest): void {
@@ -145,12 +150,37 @@ export function validateAnalysisRequest(request: PortfolioAnalysisRequest): void
     || !Number.isFinite(p.buyBudget) || p.buyBudget < 0 || p.buyBudget > 1e9) {
     throw new Error('Bitte Anlageziel, Risiko, Anlagedauer und Kaufbudget vollständig angeben.');
   }
-  if (!Array.isArray(request.positions) || !request.positions.length) throw new Error('Es sind keine gehaltenen Assets vorhanden.');
-  if (request.positions.length > 100) throw new Error('Eine Analyse unterstützt maximal 100 gehaltene Assets.');
+  const orderAssets = request.openOrderAssets ?? [];
+  if (!Array.isArray(orderAssets) || orderAssets.some(entry => !entry?.position || !Array.isArray(entry.orders) || !entry.orders.length))
+    throw new Error('Die Daten der offenen Orders sind ungültig.');
+  if (!Array.isArray(request.positions) || (!request.positions.length && !orderAssets.length))
+    throw new Error('Es sind keine gehaltenen Assets oder zugeordneten offenen Orders vorhanden.');
+  const heldById = new Map(request.positions.map(position => [position.id, position]));
+  const orderPositions = orderAssets.map(entry => entry.position).filter(position => !heldById.has(position.id));
+  if (request.positions.length + orderPositions.length > 100) throw new Error('Eine Analyse unterstützt maximal 100 Assets.');
+  const orderIds = new Set<string>();
+  const orderAssetIds = new Set<number>();
+  for (const { position, orders } of orderAssets) {
+    const held = heldById.get(position.id);
+    if (orderAssetIds.has(position.id) || position.type === 'RealEstate' || typeof position.isin !== 'string' || !position.isin.trim()
+      || (held ? position.shares !== held.shares || position.isin !== held.isin || position.type !== held.type : position.shares !== 0)
+      || orders.some(order => {
+        if (!order || typeof order.id !== 'string' || !order.id.trim() || orderIds.has(order.id)
+          || typeof order.isin !== 'string' || order.isin.trim().toUpperCase() !== position.isin.trim().toUpperCase()
+          || (order.side !== undefined && !['buy', 'sell'].includes(order.side))
+          || (order.mode !== undefined && !['market', 'limit', 'stopMarket', 'stopLimit'].includes(order.mode))
+          || (order.currency !== undefined && !/^[A-Z]{3}$/.test(order.currency))
+          || [order.quantity, order.remainingQuantity, order.limit, order.stop].some(value =>
+            value !== undefined && (!Number.isFinite(value) || value < 0))) return true;
+        orderIds.add(order.id);
+        return false;
+      })) throw new Error('Die Daten der offenen Orders sind ungültig.');
+    orderAssetIds.add(position.id);
+  }
   const ids = new Set<number>();
-  for (const position of request.positions) {
+  for (const [index, position] of [...request.positions, ...orderPositions].entries()) {
     if (!Number.isInteger(position.id) || ids.has(position.id)
-      || !Number.isFinite(position.shares) || position.shares <= 0
+      || (index < request.positions.length && (!Number.isFinite(position.shares) || position.shares <= 0))
       || !['Stock', 'ETF', 'Fund', 'Bond', 'Crypto', 'Commodity', 'RealEstate', 'CashEquivalent'].includes(position.type)
       || ![position.name, position.symbol, position.isin, position.currency].every(s => typeof s === 'string' && s.length <= 300)
       || ![position.price, position.costBasis, position.realizedGainLoss].every(n => n === null || Number.isFinite(n))
@@ -185,7 +215,7 @@ export function validateAnalysisRequest(request: PortfolioAnalysisRequest): void
       throw new Error('Die Kurs- oder Wechselkursdaten sind ungültig.');
     }
   }
-  if (request.targetAssetId !== undefined && (!Number.isInteger(request.targetAssetId) || !ids.has(request.targetAssetId))) {
+  if (request.targetAssetId !== undefined && !request.positions.some(position => position.id === request.targetAssetId)) {
     throw new Error('Das ausgewählte Asset wird nicht mehr gehalten.');
   }
   if (request.priceUpdatedAt !== null && (!request.priceUpdatedAt || !Number.isFinite(Date.parse(request.priceUpdatedAt)))) {
@@ -195,7 +225,7 @@ export function validateAnalysisRequest(request: PortfolioAnalysisRequest): void
 
 export interface PortfolioAnalysisProgress {
   logDetail?: string;
-  analysisPhase?: 'holdings' | 'reinvestment';
+  analysisPhase?: 'holdings' | 'reinvestment' | 'open-orders';
   stage: 'prices' | 'forecast' | 'preparing' | 'research' | 'ai-research' | 'risk-review' | 'analysis' | 'validating' | 'correcting' | 'retrying';
   activeRiskStep?: 'freshness-needed' | 'freshness-check' | 'report-version' | 'saved-review' | 'follow-up' | 'result' | 'documents' | 'sec-discovery' | 'download' | 'pdf-parse' | 'risk-excerpt' | 'assessment' | 'reuse';
   documentsRefreshForced?: boolean;

@@ -21,7 +21,7 @@ it('lists only real estate and opens the new-asset form with the property type s
 	expect(propertyRow).toBeInTheDocument();
 	expect(screen.queryByTestId('asset-row-2')).not.toBeInTheDocument();
 	expect(screen.getAllByRole('columnheader').map(header => header.textContent?.trim())).toEqual([
-		'', 'ID', 'Name', 'KI', 'Haushaltsanteil', 'Kaufpreis', 'Immobilienwert', 'Restschuld',
+		'ID', 'Name', 'KI', 'Haushaltsanteil', 'Kaufpreis', 'Immobilienwert', 'Restschuld',
 		'Eigenkapital', 'Miete / Monat', 'Kaufdatum / Lage', 'Laufende Kosten / Monat',
 	]);
 	const propertyCells = within(propertyRow);
@@ -33,13 +33,13 @@ it('lists only real estate and opens the new-asset form with the property type s
 	const summaryRow = document.getElementById('AssetListSumRow');
 	expect(summaryRow).toBeInTheDocument();
 	const summaryCells = within(summaryRow as HTMLElement).getAllByRole('cell');
-	expect(summaryCells).toHaveLength(12);
-	expect(summaryCells[5]).toHaveTextContent('200.000,00 €');
-	expect(summaryCells[6]).toHaveTextContent('250.000,00 €');
-	expect(summaryCells[7]).toHaveTextContent('100.000,00 €');
+	expect(summaryCells).toHaveLength(11);
+	expect(summaryCells[4]).toHaveTextContent('200.000,00 €');
+	expect(summaryCells[5]).toHaveTextContent('250.000,00 €');
+	expect(summaryCells[6]).toHaveTextContent('100.000,00 €');
 	expect(screen.getByTestId('TableCellCurrentValueSum')).toHaveTextContent('50.000,00 €');
-	expect(summaryCells[9]).toHaveTextContent('1.200,00 €');
-	expect(summaryCells[11]).toHaveTextContent('350,00 €');
+	expect(summaryCells[8]).toHaveTextContent('1.200,00 €');
+	expect(summaryCells[10]).toHaveTextContent('350,00 €');
 
 	await act(async () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Immobilie hinzufügen' }));

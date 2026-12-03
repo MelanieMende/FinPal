@@ -7,6 +7,8 @@ import { calendarDate, todayDate, upcomingForecasts, isDividendForecastAsset, ne
 import { recordMarketPriceUpdate } from '../../utils/syncTimestamps';
 import { readBondHolding, type BondHolding } from '../../utils/bondHoldings';
 import { estimateGermanPropertyMarketValue, germanHousePriceIndexSource } from '../../utils/germanHousePriceIndex';
+import { needsMarketPrice } from '../../utils/heldAssets';
+import { assignTradeRepublicOpenOrders } from '../../utils/tradeRepublicOpenOrders';
 
 export const initialState = [] as Asset[]
 
@@ -108,8 +110,6 @@ export const loadPricesAndDividends = createAsyncThunk(
   'assets/loadPrices',
   async (props: LoadPricesOptions | undefined, thunkAPI) => {
 
-		let state = thunkAPI.getState() as State
-
 		// One FX snapshot per refresh, fetched only when a foreign quote needs it.
 		let fxPromise: Promise<EuroExchangeRates> | undefined
 		const getFX = () => fxPromise ??= window.API.getEuroExchangeRates
@@ -121,15 +121,20 @@ export const loadPricesAndDividends = createAsyncThunk(
 			thunkAPI.dispatch(setQuote({ asset, quote }))
 		}
 
-		let assetsToRefresh = state.assets.filter(a => a.type !== 'IPO' && a.type !== 'RealEstate' && (props?.assetIDs?.length ? props.assetIDs.includes(a.ID) : a.is_watched))
-		if (props?.assetIDs && props.assetIDs.length > 0) {
-			assetsToRefresh = assetsToRefresh.filter(a => props.assetIDs.includes(a.ID))
-		}
+		const assetIDs = props?.assetIDs && new Set(props.assetIDs)
+		const orderState = assetIDs?.size === 0 ? undefined : await window.API.getTradeRepublicOpenOrders?.().catch((error): undefined => {
+			console.error('Failed to load cached Trade Republic open orders:', error)
+			return undefined
+		})
+		const { assets } = thunkAPI.getState() as State
+		const { byAsset } = assignTradeRepublicOpenOrders(orderState?.snapshot?.orders ?? [], assets)
+		const selectedAssets = assetIDs ? assets.filter(asset => assetIDs.has(asset.ID)) : assets
+		const assetsToRefresh = selectedAssets.filter(asset => needsMarketPrice(asset, byAsset.has(asset.ID)))
 		let tradeRepublicQuotes: TradeRepublicQuote[] = []
 		let tradeRepublicQuotesFetchedAt: string | undefined
 		let marketPriceRecorded = false
 		try {
-			const quoteCache = await window.API.getTradeRepublicQuotes?.()
+			const quoteCache = assetsToRefresh.length ? await window.API.getTradeRepublicQuotes?.() : undefined
 			tradeRepublicQuotes = quoteCache?.quotes ?? []
 			tradeRepublicQuotesFetchedAt = quoteCache?.fetchedAt
 			for (const asset of assetsToRefresh) thunkAPI.dispatch(setBrokerProduct({ asset, product: brokerProduct(asset, tradeRepublicQuotes) }))
@@ -290,10 +295,13 @@ export const loadPricesAndDividends = createAsyncThunk(
 			} catch (err) {
 				console.error(`Failed to fetch Yahoo Finance data for ${asset.symbol}:`, err)
 			}
-
-			if (props?.includeDividends === false) continue
-
-			await refreshAssetDividends(asset, thunkAPI.dispatch, getFX)
+		}
+		if (props?.includeDividends !== false) {
+			for (const asset of selectedAssets) {
+				if (asset.type !== 'IPO' && asset.type !== 'RealEstate' && (assetIDs || asset.is_watched)) {
+					await refreshAssetDividends(asset, thunkAPI.dispatch, getFX)
+				}
+			}
 		}
 		if (props?.analysisPriceRefresh) thunkAPI.dispatch(analysisPriceRefreshProgress({ completed: assetsToRefresh.length,
 			total: assetsToRefresh.length, at: Date.now() }))
@@ -360,22 +368,6 @@ async function refreshAssetDividends(asset: Asset, dispatch: Dispatch, getFX: ()
     if (isLatest()) dispatch(setDividendForecastError({ asset, error: error instanceof Error ? error.message : 'Dividenden konnten nicht geladen werden.' }));
   }
 }
-
-export const setIsWatched = createAsyncThunk(
-  'assets/setIsWatched',
-  async (props: {asset: Asset, is_watched: boolean}, thunkAPI) => {
-		let state = thunkAPI.getState() as State
-		for(const asset of state.assets) {
-			if(asset.ID === props.asset.ID) {
-				let sql = 'UPDATE assets SET is_watched = ' + props.is_watched + ' WHERE ID = ' + props.asset.ID
-				console.log(sql)
-				let result = await window.API.sendToDB(sql)
-				console.log('result: ', result)
-				thunkAPI.dispatch(setAsset({ asset: props.asset, is_watched: props.is_watched }))
-			}
-		}
-  }
-)
 
 async function callYahooFinanceAPI(asset:Asset) {
 	let timer: ReturnType<typeof setTimeout> | undefined
@@ -451,10 +443,9 @@ const assetsSlice = createSlice({
 	reducers: {
 		setAsset(state, action) {
 			let mapped = state.map((item:Asset, index:number) => { 
-				const assetData = action.payload.asset ? action.payload.asset : action.payload;
+				const assetData = action.payload;
 				if(item.ID === assetData.ID) {
-					const additionalProps = action.payload.is_watched !== undefined ? { is_watched: action.payload.is_watched } : {};
-					return Object.assign({}, item, assetData, additionalProps);
+					return Object.assign({}, item, assetData);
 				}
 				else {
 					return item

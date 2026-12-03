@@ -10,13 +10,13 @@ export function isMarketPriceRefreshDue(lastStartedAt: number, now = Date.now())
 
 export default function MarketPriceRefresh(): null {
 	const dispatch = useAppDispatch();
-	const hasWatchedAssets = useAppSelector(state => state.assets.some(asset => asset.is_watched));
+	const hasMarketAssets = useAppSelector(state => state.assets.some(asset => asset.type !== 'IPO' && asset.type !== 'RealEstate'));
 	const lastStartedAt = useRef(Date.now());
 	const isRefreshing = useRef(false);
 
 	const refreshIfDue = useCallback(() => {
 		const now = Date.now();
-		if (!hasWatchedAssets || isRefreshing.current || !isMarketPriceRefreshDue(lastStartedAt.current, now)) return;
+		if (!hasMarketAssets || isRefreshing.current || !isMarketPriceRefreshDue(lastStartedAt.current, now)) return;
 
 		lastStartedAt.current = now;
 		isRefreshing.current = true;
@@ -26,7 +26,7 @@ export default function MarketPriceRefresh(): null {
 		})).finally(() => {
 			isRefreshing.current = false;
 		});
-	}, [dispatch, hasWatchedAssets]);
+	}, [dispatch, hasMarketAssets]);
 
 	useEffect(() => {
 		const interval = window.setInterval(refreshIfDue, MARKET_PRICE_REFRESH_INTERVAL_MS);

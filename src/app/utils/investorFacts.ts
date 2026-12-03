@@ -212,10 +212,10 @@ export function deriveAcquisitionHistory(asset: Asset, transactions: Transaction
     unmatchedSoldQuantity, invalidTransactionCount, remainingLots: lots.filter(l => l.quantity > 1e-10),
     allocationMethod: 'illustrative-FIFO-not-confirmed-tax-basis' };
 }
-export function buildInvestorContext(facts: InvestorFacts, assets: Asset[], transactions: Transaction[]): InvestorContext {
+export function buildInvestorContext(facts: InvestorFacts, assets: Asset[], transactions: Transaction[], additionalAssetIds?: ReadonlySet<number>): InvestorContext {
   const seeded = seedInvestorFacts(facts, assets);
   return { defaultCustody: facts.defaultCustody, taxResidencies: facts.taxResidencies, depotHistories: facts.depotHistories ?? {}, depotTaxContexts: facts.depotTaxContexts ?? {}, spread: { status: 'requires-current-order-quote' },
-    assets: assets.filter(asset => asset.type !== 'RealEstate' && isCurrentlyHeldAsset(asset)).map(asset => {
+    assets: assets.filter(asset => asset.type !== 'RealEstate' && (isCurrentlyHeldAsset(asset) || additionalAssetIds?.has(asset.ID))).map(asset => {
       const assetFacts = seeded.assets[asset.ID];
       return { ...assetFacts, assetId: asset.ID,
         resolvedTaxContext: resolveTaxContext(asset, assetFacts, facts.depotTaxContexts),

@@ -6,6 +6,8 @@ import type { ChatGptModel, ChatGptStatus } from '../../../../utils/chatGptAuth'
 import { analyzePortfolio, refreshPortfolioForecast, refreshPortfolioPrimaryRisk, refreshPortfolioResearch, setAnalysisOpen, clearAnalysisResult } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import { formatSyncTime } from '../../../../utils/syncTimestamps';
 import { useTradeRepublicOpenOrders } from '../../../../utils/useTradeRepublicOpenOrders';
+import { analysisAssetPositions, buildOpenOrderAssets, orderBasis, type OpenOrderAnalysisAsset } from '../../../../utils/openOrderAnalysis';
+import type { TradeRepublicOpenOrder } from '../../../../utils/tradeRepublicOpenOrders';
 import TradeRepublicOrderList, { TradeRepublicOrderSyncStatus } from '../../../../components/TradeRepublicOrderList';
 import { assessQuoteFreshness, isMarketClosedInfo } from '../../../../utils/quoteFreshness';
 import { isDescriptiveRiskInfo, RISK_REVIEW_RECOMMENDATION_DEFERRED, RISK_REVIEW_DEFERRED_RATIONALE } from '../../../../utils/analysisMessages';
@@ -44,7 +46,8 @@ const stageLabels: Record<PortfolioAnalysisProgress['stage'], string> = {
   validating: 'Antwort und Quellen werden geprüft',
 };
 function analysisProgressLabel(progress: PortfolioAnalysisProgress): string {
-  const phase = progress.analysisPhase === 'holdings' ? 'Bestandsanalyse' : progress.analysisPhase === 'reinvestment' ? 'Wiederanlage' : undefined;
+  const phase = progress.analysisPhase === 'holdings' ? 'Bestandsanalyse' : progress.analysisPhase === 'reinvestment' ? 'Wiederanlage'
+    : progress.analysisPhase === 'open-orders' ? 'Prüfung offener Orders' : undefined;
   if (phase && progress.stage === 'analysis') return `${phase} läuft`;
   if (phase && progress.stage === 'validating') return `${phase} wird geprüft`;
   if (phase && progress.stage === 'correcting') return `${phase} wird korrigiert`;
@@ -354,14 +357,17 @@ const compareRecommendations = (a: Pick<AssetRecommendation, 'action' | 'executi
 
 export function comparableAnalysisSnapshot(value: string): string {
   try {
-    const parsed = JSON.parse(value) as { positions?: AnalysisPosition[]; profile?: unknown; investorContext?: unknown };
-    const positions = parsed.positions?.map(position => ({ ...position,
+    const parsed = JSON.parse(value) as { positions?: AnalysisPosition[]; openOrderAssets?: OpenOrderAnalysisAsset[]; profile?: unknown; investorContext?: unknown };
+    const comparablePosition = (position: AnalysisPosition) => ({ ...position,
       ...(position.quote ? { quote: {
         ...position.quote, fetchedAt: undefined, convertedAt: undefined, fxFetchedAt: undefined,
       } } : {}),
-    }));
+    });
+    const positions = parsed.positions?.map(comparablePosition);
+    const orderAssets = parsed.openOrderAssets?.map(({ position, orders }) => ({ position: comparablePosition(position), orders: orders.map(orderBasis) }));
     // Refresh timestamps describe when identical values were fetched, not a changed investment decision basis.
-    return JSON.stringify({ positions, profile: parsed.profile, investorContext: parsed.investorContext });
+    return JSON.stringify({ positions, profile: parsed.profile, investorContext: parsed.investorContext,
+      openOrderAssets: orderAssets?.length ? orderAssets : undefined });
   } catch { return value; }
 }
 
@@ -569,8 +575,10 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const transactions = useAppSelector(state => state.transactions);
   const database = useAppSelector(state => state.appState.database || '');
   const { facts: investorFacts, save: saveInvestorFacts, error: investorFactsError } = useInvestorFacts(database, assets);
-  const investorContext = buildInvestorContext(investorFacts, assets, transactions);
   const positions = buildAnalysisPositions(assets);
+  const openOrderAssets = buildOpenOrderAssets(assets, openOrders.orders);
+  const investorContext = buildInvestorContext(investorFacts, assets, transactions, new Set(openOrderAssets.map(entry => entry.position.id)));
+  const analysisPositions = analysisAssetPositions(positions, openOrderAssets);
   const properties = assets.filter(asset => asset.type === 'RealEstate' && isCurrentlyHeldAsset(asset));
   const dispatch = useAppDispatch();
   const analysisState = useAppSelector(state => state.portfolioAnalysis);
@@ -627,7 +635,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const [researchErrors, setResearchErrors] = useState<Record<number, string>>({});
   const [checkingPrimaryAsset, setCheckingPrimaryAsset] = useState<number | null>(null);
   const [primaryDocumentStatus, setPrimaryDocumentStatus] = useState<import('../../../../utils/portfolioAnalysis').PrimaryDocumentStatus[]>([]);
-  const researchAssets = JSON.stringify(positions.map(({ id, name, isin, symbol, type }) => ({ id, name, isin, symbol, type })));
+  const researchAssets = JSON.stringify(analysisPositions
+    .map(({ id, name, isin, symbol, type }) => ({ id, name, isin, symbol, type })));
   useEffect(() => {
     if (!result || !window.API.getPortfolioPrimaryDocumentStatus) return;
     let cancelled = false;
@@ -654,7 +663,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     const timer = window.setInterval((): void => { void refresh(); }, 5000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [open, researchAssets, result, analyzing]);
-  const snapshot = JSON.stringify({ positions, profile, priceUpdatedAt, investorContext });
+  const snapshot = JSON.stringify({ positions, profile, priceUpdatedAt, investorContext, openOrderAssets });
   const stale = !!result && comparableAnalysisSnapshot(resultSnapshot) !== comparableAnalysisSnapshot(snapshot);
   const aiConnected = provider === 'chatgpt' ? chatGpt.connected : hasKey;
   const providerLabel = provider === 'chatgpt' ? 'ChatGPT' : 'OpenAI API';
@@ -744,9 +753,14 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     void run(async () => {
       if (investorFactsError) throw new Error(investorFactsError);
       if (!profile.horizonYears.trim() || !profile.buyBudget.trim()) throw new Error('Bitte Anlagedauer und Kaufbudget angeben.');
+      const currentOrders = await openOrders.refresh();
+      if (!positions.length && (currentOrders?.error || (!currentOrders?.snapshot && openOrderAssets.length)))
+        throw new Error(currentOrders?.error || 'Der gespeicherte Orderstand ist gerade nicht verfügbar.');
+      const currentOrderAssets = currentOrders?.error ? [] : buildOpenOrderAssets(assets, currentOrders?.snapshot?.orders ?? []);
       const request = {
         provider, model, reasoningEffort, positions, priceUpdatedAt, ...(targetAssetId === undefined ? {} : { targetAssetId }),
-        investorContext,
+        ...(currentOrderAssets.length ? { openOrderAssets: currentOrderAssets } : {}),
+        investorContext: buildInvestorContext(investorFacts, assets, transactions, new Set(currentOrderAssets.map(entry => entry.position.id))),
         profile: investmentProfile(),
       };
       validateAnalysisRequest(request);
@@ -764,6 +778,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       if (!result) throw new Error('Für die Forecast-Aktualisierung ist zuerst eine gespeicherte Analyse erforderlich.');
       if (!profile.horizonYears.trim() || !profile.buyBudget.trim()) throw new Error('Bitte Anlagedauer und Kaufbudget angeben.');
       const request = { provider, model, positions, priceUpdatedAt, investorContext,
+        ...(openOrderAssets.length ? { openOrderAssets } : {}),
         profile: investmentProfile(),
       };
       validateAnalysisRequest(request);
@@ -772,7 +787,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       if (alive.current) {
         const unavailable = refreshed.unavailableAssetIds.map(id => assets.find(asset => asset.ID === id)?.name ?? `Asset ${id}`);
         setNotice(assetId === undefined
-          ? `${refreshed.refreshedAssetIds.length} von ${positions.length} Forecasts aktualisiert.${unavailable.length ? ` Nicht verfügbar: ${unavailable.join(', ')}.` : ''} Die bestehende KI-Analyse wurde beibehalten.`
+          ? `${refreshed.refreshedAssetIds.length} von ${analysisPositions.length} Forecasts aktualisiert.${unavailable.length ? ` Nicht verfügbar: ${unavailable.join(', ')}.` : ''} Die bestehende KI-Analyse wurde beibehalten.`
           : 'Forecast aktualisiert. Die bestehende KI-Einzelanalyse wurde beibehalten.');
       }
     });
@@ -783,7 +798,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     setBusy(true);
     setCheckingPrimaryAsset(assetId);
     try {
-      const asset = positions.find(position => position.id === assetId);
+      const asset = analysisPositions.find(position => position.id === assetId);
       if (!asset) throw new Error('Das Asset ist nicht mehr im Portfolio vorhanden.');
       if (!window.API.checkPortfolioPrimaryDocumentFreshness) throw new Error('Bitte FinPal neu starten, um die Aktualität zu prüfen.');
       const status = await window.API.checkPortfolioPrimaryDocumentFreshness({ id: asset.id, name: asset.name, isin: asset.isin, symbol: asset.symbol, type: asset.type });
@@ -792,7 +807,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         setNow(Date.now());
       }
     } catch (e) {
-      const asset = positions.find(position => position.id === assetId);
+      const asset = analysisPositions.find(position => position.id === assetId);
       if (asset && window.API.getPortfolioPrimaryDocumentStatus) {
         try {
           const statuses = await window.API.getPortfolioPrimaryDocumentStatus([{ id: asset.id, name: asset.name, isin: asset.isin, symbol: asset.symbol, type: asset.type }]);
@@ -808,7 +823,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   function refreshRisk(assetId: number, documentsOnly = false) {
     void run(async () => {
       if (!result) throw new Error('Für die Risikoprüfung ist zuerst eine gespeicherte Analyse erforderlich.');
-      const asset = positions.find(position => position.id === assetId);
+      const asset = analysisPositions.find(position => position.id === assetId);
       if (!asset) throw new Error('Das Asset ist nicht mehr im Portfolio vorhanden.');
       const refreshed = await dispatch(refreshPortfolioPrimaryRisk({ asset, investorContext, documentsOnly, reasoningEffort })).unwrap();
       if (alive.current) {
@@ -831,7 +846,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   function refreshResearch(assetId: number) {
     void run(async () => {
       if (!result) throw new Error('Für die Online-Recherche ist zuerst eine gespeicherte Analyse erforderlich.');
-      const asset = positions.find(position => position.id === assetId);
+      const asset = analysisPositions.find(position => position.id === assetId);
       if (!asset) throw new Error('Das Asset ist nicht mehr im Portfolio vorhanden.');
       setResearchErrors(previous => { const next = { ...previous }; delete next[assetId]; return next; });
       try {
@@ -850,13 +865,34 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const localForecastCount = result?.mode === 'local'
     ? positions.filter(position => localForecastKeys.has(String(position.id))).length
     : 0;
-  const heldRecommendations = result ? positions.map(position => result.recommendations.find(rec => rec.assetId === position.id) ?? {
+  const assetRecommendations = result ? analysisPositions.map(position => (position.shares > 0 ? result.recommendations.find(rec => rec.assetId === position.id) : undefined) ?? {
     assetId: position.id, action: 'Prüfen' as const,
-    rationale: 'Für dieses aktuell gehaltene Asset liegt in der gespeicherten Analyse kein Einzelbefund vor. Starte die Portfolioanalyse erneut, um einen Befund zu erstellen.',
+    rationale: position.shares > 0
+      ? 'Für dieses aktuell gehaltene Asset liegt in der gespeicherten Analyse kein Einzelbefund vor. Starte die Portfolioanalyse erneut, um einen Befund zu erstellen.'
+      : 'Aktueller Bestand: 0. Die Anlageentscheidung steht bei der offenen Order.',
     risk: 'Kein assetbezogener KI-Risikotext verfügbar.', sourceIndexes: [],
   }) : [];
-  const assetsWithRecommendationCards = new Set(heldRecommendations.map(rec => rec.assetId));
-  const otherAssetsWithOrders = assets.filter(asset => openOrders.byAsset.has(asset.ID) && !assetsWithRecommendationCards.has(asset.ID));
+  function renderOrderReview(assetId: number, order: TradeRepublicOpenOrder, riskStale = false) {
+    const review = result?.openOrderReviews?.find(item => item.assetId === assetId && item.orderBasis === orderBasis(order));
+    return <div className="my-2 rounded border border-white/10 bg-slate-950/25 p-2" aria-label="Orderprüfung">
+      {review ? <>
+        <p className="m-0 font-semibold text-white">{review.decision}{stale || openOrders.error || riskStale ? ' · Erneut analysieren' : ''}</p>
+        <p className="m-0">{review.rationale}</p>
+        <div className="mt-1" aria-label="Kosten- und Steuerprüfung der Order">
+          <p className="m-0">Kosten: {review.costs || 'Keine bestätigte Kostenbewertung verfügbar.'}</p>
+          <p className="m-0">Steuern: {review.taxes || 'Keine bestätigte Steuerbewertung verfügbar.'}</p>
+        </div>
+        {!!review.sourceIndexes.length && <ul className="m-0 list-none p-0 text-sky-300">
+          {review.sourceIndexes.map(index => {
+            const source = result?.sources[index];
+            return source && <li key={index}><a href={source.url} onClick={event => openSource(event, source.url)}>{source.title}</a></li>;
+          })}
+        </ul>}
+      </> : <p className="m-0 text-gray-400">{openOrders.error
+        ? 'Orderprüfung ausstehend · bestätigter aktueller Orderstand fehlt.'
+        : 'Für diese Order liegt noch keine Beurteilung vor. Starte die Portfolioanalyse.'}</p>}
+    </div>;
+  }
 
   return (
     <Card className="glass-card analysis-form mb-6" data-testid="portfolio-analysis">
@@ -887,14 +923,10 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       </div>}
       {open && <div id="portfolio-analysis-content" className="mt-5 space-y-4">
         <TradeRepublicOrderSyncStatus {...openOrders} />
-        {!!otherAssetsWithOrders.length && <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
-          {otherAssetsWithOrders.map(asset => <article key={asset.ID} className="min-w-0 rounded-lg border border-white/10 p-4">
-            <p className="m-0 break-words text-sm font-bold text-white">{asset.name || asset.isin}</p>
-            <TradeRepublicOrderList orders={openOrders.byAsset.get(asset.ID)} fetchedAt={openOrders.fetchedAt} />
-          </article>)}
-        </div>}
         <TradeRepublicOrderList orders={openOrders.unassigned} fetchedAt={openOrders.fetchedAt} unassigned />
-        <p className="text-xs text-gray-400">Analysiert werden alle {positions.length} gehaltenen Anlagepositionen, unabhängig vom aktiven Asset-Type-Filter. Zusätzlich werden passende Assets außerhalb deines Portfolios recherchiert. Empfehlungen sind eine Entscheidungshilfe und führen keine Trades aus.</p>
+        {!!openOrders.unassigned.length && <p className="text-xs text-amber-300">Für die Orderprüfung muss die ISIN eindeutig einem gespeicherten Asset zugeordnet sein.</p>}
+        <p className="text-xs text-gray-400">{analysisPositions.length === 1 ? 'Ein Asset mit Bestand oder offenen Orders wird analysiert.'
+          : `${analysisPositions.length} Assets mit Bestand oder offenen Orders werden analysiert.`} Empfehlungen sind eine Entscheidungshilfe und führen keine Trades aus.</p>
         {analysisState.log && <details open className="min-w-0 rounded-lg border border-white/10 bg-slate-950/30 p-3 text-xs text-gray-300">
           <summary className="cursor-pointer font-bold text-indigo-200">{analysisState.log.status === 'running' ? 'Protokoll der laufenden Analyse' : 'Protokoll der letzten Analyse'}</summary>
           <p className="mb-2 mt-2">{analysisState.log.title} · {({ running: 'Läuft', completed: 'Abgeschlossen', failed: 'Fehlgeschlagen', interrupted: 'Unterbrochen' } as const)[analysisState.log.status]}</p>
@@ -1000,12 +1032,12 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         </div>
         <DecisionProfileEditor value={profile.decisionDetails} onChange={updateDecisionDetails} busy={busy} />
         <InvestorFactsEditor key={database} facts={investorFacts} assets={assets} transactions={transactions} onSave={saveInvestorFacts} busy={busy} storageError={investorFactsError} />
-        <p className="text-xs text-gray-400">Beim Start werden Namen, ISINs, Bestände, Kurse, Einstandswerte, Gewinne und Dividenden sowie dein Anlageprofil, gespeicherte Verwahr- und Steuerangaben, Zielgewichte und abgeleitete Anschaffungsdaten an OpenAI übertragen. Kommentare und Zugangsdaten werden nicht übertragen. Kurse zuletzt aktualisiert: {formatSyncTime(priceUpdatedAt) ?? 'unbekannt'}.</p>
+        <p className="text-xs text-gray-400">Beim Start werden Namen, ISINs, Bestände, Kurse, Einstandswerte, Gewinne und Dividenden sowie dein Anlageprofil, gespeicherte Verwahr- und Steuerangaben, Zielgewichte, abgeleitete Anschaffungsdaten und die Bedingungen offener Orders an OpenAI übertragen. Kommentare und Zugangsdaten werden nicht übertragen. Kurse zuletzt aktualisiert: {formatSyncTime(priceUpdatedAt) ?? 'unbekannt'}.</p>
         <details className="text-xs text-gray-400">
           <summary className="cursor-pointer">Kurswährungen und EUR-Umrechnung</summary>
           <p>Kurswährungen zeigen keine vollständige Währungsrisiko-Allokation. Für Fonds und ETFs sind Angaben zu den enthaltenen Anlagen und Absicherungen erforderlich; die Analyse recherchiert diese gesondert.</p>
           <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr><th>Position</th><th>Originalkurs</th><th>EUR je Währungseinheit</th><th>Quelle / Kurszeit</th><th>FX-Stand / Umrechnung</th></tr></thead>
-            <tbody>{positions.map(position => <tr key={position.id} className="border-t border-white/10">
+            <tbody>{analysisPositions.map(position => <tr key={position.id} className="border-t border-white/10">
               <td className="py-2 pr-3">{position.name}</td>
               <td className="pr-3">{position.quote ? `${position.quote.originalPrice} ${position.quote.originalCurrency}` : 'Unbekannt'}{position.quote?.unitFactor !== undefined && position.quote.unitFactor !== 1 && <><br />Faktor je erfasster Einheit: {position.quote.unitFactor}</>}</td>
               <td className="pr-3">{position.quote?.fxRateToEUR ?? 'Unbekannt'}</td>
@@ -1025,16 +1057,18 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         {notice && <p role="status" className="text-sm text-amber-300">{notice}</p>}
         {startupResearchProgress && <p role="status" className="text-xs text-sky-200">Online-Recherche beim App-Start: {startupResearchProgress.completed} von {startupResearchProgress.total} Assets abgeschlossen · {startupResearchProgress.updated} neu recherchiert · {startupResearchProgress.reused} aus Cache · {startupResearchProgress.failed} fehlgeschlagen.</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button intent={Intent.PRIMARY} loading={analyzing} disabled={busy || !positions.length} onClick={() => analyze()}>{result?.mode === 'local' ? 'Mit KI und Quellen prüfen' : 'Analyse starten'}</Button>
-          <Button icon="refresh" disabled={busy || !positions.length || !result} onClick={() => refreshForecast()}>Alle Forecasts neu laden</Button>
+          <Button intent={Intent.PRIMARY} loading={analyzing} disabled={busy || (!positions.length && !openOrderAssets.length)} onClick={() => analyze()}>{result?.mode === 'local' ? 'Mit KI und Quellen prüfen' : 'Analyse starten'}</Button>
+          <Button icon="refresh" disabled={busy || !analysisPositions.length || !result} onClick={() => refreshForecast()}>Alle Forecasts neu laden</Button>
         </div>
         <p className="mt-1 text-xs text-gray-400">Die Analyse verbindet Recherche und Portfoliomodell mit einer qualitativen KI-Auswertung. „Alle Forecasts neu laden“ aktualisiert Forecasts und Zielgewichtung.</p>
         <p className="mt-1 text-xs text-gray-400">Erfolgreiche deterministische Online-Suchen werden je Asset 24 Stunden wiederverwendet. Die anschließende KI-Auswertung startet keine eigene Websuche; Bestände, Kurse und Anlageprofil werden erneut ausgewertet.</p>
-        {!result && positions.length > 0 && <section aria-label="Webrecherche je Asset" className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
-          {positions.map(position => {
+        {!result && analysisPositions.length > 0 && <section aria-label="Webrecherche je Asset" className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+          {analysisPositions.map(position => {
             const asset = assets.find(item => item.ID === position.id);
             return <article key={position.id} className="min-w-0 rounded-lg border border-white/10 p-4">
               <p className="m-0 break-words text-sm font-bold text-white">{position.name}</p>
+              <TradeRepublicOrderList orders={openOrders.byAsset.get(position.id)} fetchedAt={openOrders.fetchedAt}
+                renderReview={order => renderOrderReview(position.id, order)} />
               <section aria-label={`Noch kein Analyseergebnis für ${position.name}`} className="mt-3 rounded border border-white/10 bg-slate-950/25 p-3 text-xs text-gray-400">
                 Noch kein KI-Analyseergebnis vorhanden.
               </section>
@@ -1056,7 +1090,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             <p className="mt-2 mb-0 text-xs text-gray-400">Außerhalb der Portfolio-Analyse · Eigenkapital laut Vermögensübersicht: {equity === null ? 'unbekannt' : euros(equity)}</p>
           </article>;
         })}
-        {!positions.length && <p className="text-xs text-gray-400">Es sind keine gehaltenen Positionen für die Portfolio-Analyse vorhanden.</p>}
+        {!positions.length && !openOrderAssets.length && <p className="text-xs text-gray-400">Es sind keine gehaltenen Positionen oder zugeordneten offenen Orders für die Portfolio-Analyse vorhanden.</p>}
         {result && <section aria-label="Analyseergebnis" className="space-y-3 border-t border-white/10 pt-4">
           <p className="text-xs text-gray-400">{progress ? 'Bisherige Analyse' : 'Analyse'} vom {formatSyncTime(result.generatedAt)} · {result.model} · Kursstand: {formatSyncTime(result.priceUpdatedAt) ?? 'unbekannt'}</p>
           {result.mode === 'local' && <div className="rounded border border-sky-400/20 bg-sky-500/5 p-3 text-sm text-sky-200" role="status">
@@ -1064,7 +1098,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             <p className="mb-0 mt-1 text-xs">Die Quellen stammen aus einer deterministischen Onlinesuche und festen Datenanbietern; ihre Inhalte wurden nicht semantisch bewertet. „Mit KI und Quellen prüfen“ ergänzt die qualitative Auswertung.</p>
           </div>}
           {result.allocationPlan?.method === 'forecast-mean-variance-v1' && !result.allocationPlan.optimization?.robust && <p className="text-sm text-amber-300">Diese gespeicherte Analyse verwendet das alte Modell. Für Unsicherheitsgewichtung, gemessene Kovarianzen und die neue Entscheidungsprüfung bitte die Gesamtanalyse erneut starten.</p>}
-          {stale && <p role="status" className="text-amber-300 text-sm">Portfolio, Kurse oder Anlageprofil haben sich seit dieser Analyse geändert. Bitte neu analysieren.</p>}
+          {stale && <p role="status" className="text-amber-300 text-sm">Portfolio, offene Orders, Kurse oder Anlageprofil haben sich seit dieser Analyse geändert. Bitte neu analysieren.</p>}
           {result.riskReviewUpdatedAt && <p className="text-sm text-amber-200">Die Risikoprüfung wurde nach dem KI-Analysetext aktualisiert. Das robuste Modellszenario unten wurde neu berechnet; Zusammenfassung und Einzelbegründungen stammen noch aus der früheren Analyse. Für eine neue Handlungsempfehlung die Gesamtanalyse erneut starten.</p>}
           <p className="text-sm text-gray-200 whitespace-pre-wrap">{result.summary}</p>
           <AnalysisMessages infos={result.infos} warnings={result.warnings} />
@@ -1084,7 +1118,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             <AnalysisMessages warnings={fundingCheck.warnings} />
           </section>}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {heldRecommendations.slice().sort((a, b) => {
+            {assetRecommendations.slice().sort((a, b) => {
               const rank = (rec: AssetRecommendation) => {
                 const risk = result.fundamentalRisks?.find(item => item.key === String(rec.assetId));
                 const status = primaryDocumentStatus.find(item => item.assetId === rec.assetId);
@@ -1097,7 +1131,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             }).map(rec => {
               const asset = assets.find(a => a.ID === rec.assetId);
               const assetName = asset?.name || `Asset ${rec.assetId}`;
-              const position = positions.find(item => item.id === rec.assetId);
+              const position = analysisPositions.find(item => item.id === rec.assetId);
+              const orderOnly = position?.shares === 0;
               const research = researchStatus.find(item => item.assetId === rec.assetId);
               const reusable = researchIsReusable(research, now);
               const assetProgress = assetReloadStatus(progress, analysisState.targetAssetId, rec.assetId, reusable);
@@ -1109,7 +1144,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 const source = Number.isInteger(index) ? result.sources[index] : undefined;
                 return source && typeof source.url === 'string' && typeof source.title === 'string' ? [{ index, source }] : [];
               });
-              const savedRecommendation = result.recommendations.find(item => item.assetId === rec.assetId);
+              const savedRecommendation = orderOnly ? undefined : result.recommendations.find(item => item.assetId === rec.assetId);
               const savedRisk = result.fundamentalRisks?.find(item => item.key === String(rec.assetId));
               const notReviewed = !savedRisk || (!!savedRisk.primaryDocumentIdentity && !savedRisk.primaryDocumentsCheckedAt
                 && savedRisk.status === 'unknown' && !savedRisk.sources.length);
@@ -1123,15 +1158,18 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               // Local reports written by earlier versions stored the research disclaimer as an asset risk.
               const researchNotice = result.mode === 'local' && rec.risk === 'Online-Suchtreffer wurden ohne semantische Auswertung gesammelt. Unternehmensmeldungen, Fondsunterlagen, Steuern und Spreads müssen vor einer Handlung inhaltlich geprüft werden.' ? rec.risk : null;
               return <article key={rec.assetId} className="min-w-0 rounded-lg border border-white/10 p-4">
-              <div className="flex justify-between items-start gap-3"><span className="font-bold text-sm text-white">{assetName}</span>
+              <div className="flex flex-wrap justify-between items-start gap-3"><span className="min-w-0 font-bold text-sm text-white [overflow-wrap:anywhere]">{assetName}</span>
                 {savedRecommendation || freshnessBlocked || reportsNeedReload || recommendationCategory(rec, savedRisk).riskBlocked ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} freshnessBlocked={freshnessBlocked} reportsNeedReload={reportsNeedReload} />
-                  : <span className="text-xs font-semibold text-amber-200">Noch nicht analysiert</span>}
+                  : <span className="text-xs font-semibold text-amber-200">{orderOnly ? 'Offene Order · 0 Bestand' : 'Noch nicht analysiert'}</span>}
               </div>
-              <TradeRepublicOrderList orders={openOrders.byAsset.get(rec.assetId)} fetchedAt={openOrders.fetchedAt} />
+              <TradeRepublicOrderList orders={openOrders.byAsset.get(rec.assetId)} fetchedAt={openOrders.fetchedAt}
+                renderReview={order => renderOrderReview(rec.assetId, order, freshnessBlocked || reportsNeedReload)} />
               <section aria-label={`${result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'} für ${assetName}`} className="mt-3 min-w-0 rounded border border-indigo-400/20 bg-indigo-500/5 p-3">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <p className="m-0 text-xs font-bold text-indigo-200">{result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'}</p>
-                  <Button small disabled={busy || !position || !savedRecommendation || reportsNeedReload} onClick={() => analyze(rec.assetId)} aria-label={`Asset ${rec.assetId} neu analysieren`}>Neu analysieren</Button>
+                  {orderOnly
+                    ? <Button small disabled={busy || reportsNeedReload} onClick={() => analyze()}>Portfolioanalyse starten</Button>
+                    : <Button small disabled={busy || !position || !savedRecommendation || reportsNeedReload} onClick={() => analyze(rec.assetId)} aria-label={`Asset ${rec.assetId} neu analysieren`}>Neu analysieren</Button>}
                 </div>
                 <p className="mb-0 mt-1 whitespace-pre-wrap break-words text-sm text-gray-200">{rec.rationale}</p>
                 {!!recommendationSources.length && <details className="group mt-2 min-w-0">
@@ -1197,7 +1235,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                       {!refreshingResearch && reusable && !research?.sources?.length && <p className="m-0 text-xs text-gray-400">Bei dieser Suche wurden keine verwendbaren Quellen gefunden.</p>}
                     </div>
                   </details>
-                  <Button small icon="refresh" disabled={busy || !positions.some(position => position.id === rec.assetId)}
+                  <Button small icon="refresh" disabled={busy || !position}
                     aria-label={`Online-Recherche für Asset ${rec.assetId} neu laden`} onClick={() => refreshResearch(rec.assetId)}>
                     Recherche neu laden
                   </Button>
@@ -1206,7 +1244,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               </section>
               <RiskReview risk={risk} notReviewed={notReviewed} openSource={openSource}
                 primaryDocumentsStep={<PrimaryDocumentsIndicator risk={risk} now={now} status={documentStatus} openSource={openSource} onReload={() => refreshRisk(rec.assetId, true)} onCheck={() => checkPrimaryFreshness(rec.assetId)} checking={checkingPrimaryAsset === rec.assetId}
-                  disabled={busy || !positions.some(position => position.id === rec.assetId)}
+                  disabled={busy || !position}
                   loading={assetProgress?.refreshingRisk === true && progress?.activeRiskStep === 'documents'
                     && progress?.documentsRefreshForced === true}
                   forceReload={progress?.documentsRefreshForced === true} />}
@@ -1214,12 +1252,13 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 reviewPending={assets.some(asset => asset.ID === rec.assetId && asset.isin?.trim().toUpperCase() === 'US84615Q1031')
                   && /operating-margin: Keine periodisierte Zahl/i.test(risk.rationale)}
                 onRefreshRisk={() => refreshRisk(rec.assetId)}
-                refreshDisabled={busy || reportsNeedReload || !positions.some(position => position.id === rec.assetId)} />
+                refreshDisabled={busy || reportsNeedReload || !position} />
               {assetProgress?.refreshingForecast
                 ? <section aria-label={`Prognose und Zielgewichtung ${assetName}`} data-testid={`asset-forecast-loading-${rec.assetId}`} className="my-3 flex items-center gap-2 rounded border border-sky-400/25 bg-sky-500/10 p-3 text-xs text-sky-200"><Spinner size={14} /> {assetProgress.message}</section>
-                : <AssetOptimizationDetails plan={result.allocationPlan} allocationKey={String(rec.assetId)} assetType={assets.find(asset => asset.ID === rec.assetId)?.type}
+                : <AssetOptimizationDetails plan={result.allocationPlan} allocationKey={String(rec.assetId)} assetType={asset?.type}
+                  unheldAsset={orderOnly ? { name: assetName, forecast: savedRisk?.decisionBlocker ? undefined : result.openOrderForecasts?.find(item => item.key === String(rec.assetId)) } : undefined}
                   onOpenSource={openSource} onRefreshForecast={() => refreshForecast(rec.assetId)}
-                  refreshDisabled={busy || reportsNeedReload || !positions.some(position => position.id === rec.assetId)} />}
+                  refreshDisabled={busy || reportsNeedReload || !position} />}
               {executions[rec.assetId]?.status !== 'open' && executions[rec.assetId] && <p
                 className="text-xs font-bold text-emerald-400" data-testid={`recommendation-execution-${rec.assetId}`}>
                 {executions[rec.assetId].status === 'done' ? 'Done' : 'Teilweise umgesetzt'} · {euros(executions[rec.assetId].amountEUR)} erfasst
@@ -1235,7 +1274,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 {rec.orderRecommendation.type === 'trailing-stop' && <p className="m-0 text-amber-200">Manuell in der aktuellen Trade-Republic-Ordermaske prüfen: Referenzkurs, Nachlaufabstand und Gültigkeit werden nicht von FinPal übermittelt.</p>}
               </div>}
               {rec.updatedAt && <p className="text-xs text-gray-400">Einzelanalyse vom {formatSyncTime(rec.updatedAt)} · {rec.model}. Portfolio-Zusammenfassung und übrige Empfehlungen stammen aus der Gesamtanalyse.</p>}
-              <EltifValuation position={positions.find(position => position.id === rec.assetId)} evidence={rec.navEvidence} />
+              <EltifValuation position={position} evidence={rec.navEvidence} />
               <AnalysisMessages infos={rec.infos} warnings={rec.rationale === RISK_REVIEW_DEFERRED_RATIONALE
                 ? rec.warnings?.filter(message => message !== RISK_REVIEW_RECOMMENDATION_DEFERRED) : rec.warnings} />
               {savedRecommendation && !researchNotice && <p className="text-xs text-amber-200 whitespace-pre-wrap">Risiken: {rec.risk}</p>}

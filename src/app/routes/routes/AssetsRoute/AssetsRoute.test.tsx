@@ -15,17 +15,31 @@ describe('AssetsRoute component', () => {
 		window.API.getTradeRepublicOpenOrders = originalGetTradeRepublicOpenOrders;
 	});
 
-	it('shows open orders at the matching asset even before the first purchase is executed', async () => {
-		window.API.getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:00:00Z', orders: [
+	it('shows open orders and market prices at the matching asset before the first purchase', async () => {
+		const getOpenOrders = jest.fn().mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:00:00Z', orders: [
 			{ id: 'buy', isin: 'US0000000001', side: 'buy', mode: 'limit', remainingQuantity: 2, limit: 80, currency: 'EUR' },
 			{ id: 'other', isin: 'US0000000002' },
 		] } });
-		render(<AssetsRoute />, { preloadedState: { assets: [
-			{ ID: 1, name: 'Kaufziel', type: 'Stock', isin: 'US0000000001', current_shares: 0 } as Asset,
-		] } });
+		window.API.getTradeRepublicOpenOrders = getOpenOrders;
+		const { store } = render(<AssetsRoute />, { preloadedState: { assets: [
+			{ ID: 2, name: 'Verkauft', type: 'Stock', isin: 'US0000000003', current_shares: 0, price: 95 },
+			{ ID: 1, name: 'Kaufziel', type: 'Stock', isin: 'US0000000001', current_shares: 0, price: 90 },
+			{ ID: 3, name: 'Gehalten', type: 'Stock', isin: 'US0000000004', current_shares: 1, price: 110 },
+		] as Asset[] } });
 		const row = screen.getByRole('row', { name: /Kaufziel/ });
 		expect(await within(row).findByText(/Kauf · Limitorder · 2 offen · Limit 80,00/)).toBeInTheDocument();
 		expect(screen.getByRole('region', { name: 'Offene Orders ohne eindeutige Asset-Zuordnung' })).toHaveTextContent('US0000000002');
+		expect(screen.getByTestId('current-price-1')).toHaveTextContent('90,00 €');
+		expect(screen.getByTestId('current-price-2')).toHaveTextContent('–');
+		expect(screen.getByTestId('current-price-3')).toHaveTextContent('110,00 €');
+		const assetRowOrder = () => screen.getAllByTestId(/^asset-row-/).map(item => item.getAttribute('data-testid'));
+		expect(assetRowOrder()).toEqual(['asset-row-3', 'asset-row-1', 'asset-row-2']);
+
+		getOpenOrders.mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:15:00Z', orders: [] } });
+		await act(async () => fireEvent.focus(window));
+		expect(screen.getByTestId('current-price-1')).toHaveTextContent('–');
+		expect(assetRowOrder()).toEqual(['asset-row-3', 'asset-row-2', 'asset-row-1']);
+		expect(store.getState().assets.find(asset => asset.ID === 1)?.price).toBe(90);
 	});
 
 	it('shows why the order list could not be updated', async () => {

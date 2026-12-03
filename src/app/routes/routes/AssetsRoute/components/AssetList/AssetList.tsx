@@ -46,7 +46,8 @@ export default function AnalysisRoute(props: { assets?: Asset[]; newAssetType?: 
 	
 	const sum_profit_loss_percentage = sum_current_invest !== 0 ? -sum_profit_lost / sum_current_invest * 100 : 0
 
-	const sorted_Assets = assetsSelector.selectAssetsSortedByProfitLoss(assets, 'desc')
+	const sorted_Assets = assetsSelector.selectAssetsSortedByProfitLoss(assets, 'desc',
+		assetId => props.openOrders?.byAsset.has(assetId) ?? false)
 
 	const euroFormatter = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 
@@ -54,7 +55,6 @@ export default function AnalysisRoute(props: { assets?: Asset[]; newAssetType?: 
     <Table className="w-full">
       <thead>
 				<tr className="bg-white/5">
-					<th className="p-3 text-left w-12" aria-label="Aktionen" />
 					<th className="p-3 text-left w-12">ID</th>
 					<th className="p-3 text-left min-w-[150px] text-[10px] uppercase font-bold text-gray-400 tracking-wider border-b border-white/10">Name</th>
           <th className="p-3 text-center w-14 text-[10px] uppercase font-bold text-gray-400 tracking-wider border-b border-white/10" title="Empfehlung aus der letzten KI-Analyse">KI</th>
@@ -72,7 +72,6 @@ export default function AnalysisRoute(props: { assets?: Asset[]; newAssetType?: 
       <tbody>
 				{/* Totals Row */}
 				<AssetListSumRow>
-					<TableCell className="p-3 text-center">*</TableCell>
 					<TableCell className="p-3">Σ</TableCell>
 					<TableCell className="p-3"><NewAssetButton type={props.newAssetType} text={props.newAssetLabel} /></TableCell>
           <TableCell className="p-3 text-center text-slate-500">—</TableCell>

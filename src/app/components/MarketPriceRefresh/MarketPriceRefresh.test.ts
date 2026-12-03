@@ -15,14 +15,14 @@ describe('MarketPriceRefresh', () => {
 		expect(isMarketPriceRefreshDue(startedAt, startedAt + MARKET_PRICE_REFRESH_INTERVAL_MS)).toBe(true);
 	});
 
-	it('refreshes watched market prices every fifteen minutes without dividends', () => {
+	it('checks market prices every fifteen minutes even without watched assets', () => {
 		jest.useFakeTimers();
 		const refresh = jest.spyOn(assetsReducer, 'loadPricesAndDividends')
 			.mockReturnValue((() => Promise.resolve()) as any);
 
 		render(React.createElement(MarketPriceRefresh), {
 			preloadedState: {
-				assets: [{ ID: 1, name: 'Apple', symbol: 'AAPL', is_watched: true } as Asset],
+				assets: [{ ID: 1, type: 'Stock', name: 'Apple', symbol: 'AAPL', is_watched: false } as Asset],
 			},
 		});
 

@@ -12,3 +12,7 @@ export function isCurrentlyHeldAsset(asset: Pick<Asset, 'type' | 'current_shares
     && (asset.property_ownership_share ?? 100) > 0;
   return typeof asset.current_shares === 'number' && asset.current_shares > 0;
 }
+
+export function needsMarketPrice(asset: Asset, hasOpenOrder: boolean): boolean {
+  return asset.type !== 'IPO' && asset.type !== 'RealEstate' && (isCurrentlyHeldAsset(asset) || hasOpenOrder);
+}

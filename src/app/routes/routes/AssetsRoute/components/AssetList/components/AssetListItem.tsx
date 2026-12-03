@@ -9,6 +9,7 @@ import * as appStateReducer from '../../../../../../store/appState/appState.redu
 import * as assetCreationReducer from '../../../../../../store/assetCreation/assetCreation.reducer';
 import * as assetReducer from '../../../../../../store/assets/assets.reducer';
 import { formatHousePriceIndexPeriod, germanHousePriceIndexSource } from '../../../../../../utils/germanHousePriceIndex';
+import { needsMarketPrice } from '../../../../../../utils/heldAssets';
 
 import TradeRepublicOrderList from '../../../../../../components/TradeRepublicOrderList';
 import type { TradeRepublicOpenOrder } from '../../../../../../utils/tradeRepublicOpenOrders';
@@ -67,6 +68,11 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 
   const euroFormatter = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
   const shareFormatter = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const showMarketPrice = needsMarketPrice(props.asset, Boolean(props.openOrders?.length));
+  const marketPrice = isRealEstate ? props.asset.property_market_value : props.asset.price;
+  const formattedMarketPrice = (isRealEstate || showMarketPrice) && marketPrice != null && Number.isFinite(marketPrice) && marketPrice > 0
+    ? euroFormatter.format(marketPrice)
+    : <span className="text-gray-400" role="img" aria-label="Kein aktueller Kurswert">–</span>;
 
   return (
 		<Fragment>
@@ -84,20 +90,6 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 			}}
 			className="border-b border-white/5 last:border-0 hover:bg-white/5 transition-colors group cursor-pointer focus:outline-none focus:bg-white/5"
 		>
-			{/* Watch Icon */}
-			<TableCell className="p-3 text-center">
-				<Button
-					data-testid={"toggleIsWatched_" + props.asset.ID} 
-					minimal 
-					small
-					onClick={(event) => {
-						event.stopPropagation();
-						toggleIsWatched(props.asset);
-					}}>
-						<Icon icon={props.asset.is_watched ? "eye-open" : "eye-off"} className={props.asset.is_watched ? "text-blue-400" : "text-gray-600"} />
-				</Button>
-			</TableCell>
-
 			{/* Index */}
 			<TableCell className="p-3 text-gray-500 font-mono text-xs text-left">
 				<div className="flex items-center gap-2">
@@ -143,9 +135,9 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 			{/* Current Price */}
 			<TableCell className="p-3 text-right">
 				<div data-testid={"current-price-" + props.asset.ID} className={`text-sm font-medium uppercase ${currentPriceColor}`}>
-					{isPendingIpo ? 'Noch kein Kurs' : isRealEstate
+					{isRealEstate
 						? <span className="inline-flex items-center justify-end gap-1">
-							{euroFormatter.format(props.asset.property_market_value || 0)}
+							{formattedMarketPrice}
 							{props.showPropertyValuationButton && <Button
 								small
 								minimal
@@ -157,7 +149,7 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 								onKeyDown={event => event.stopPropagation()}
 							/>}
 						</span>
-						: props.asset.quote?.valuationCurrency === 'unknown' ? 'Nicht bewertet' : euroFormatter.format(props.asset.price || 0)}
+						: showMarketPrice && props.asset.quote?.valuationCurrency === 'unknown' ? 'Nicht bewertet' : formattedMarketPrice}
 				</div>
 				{props.showPropertyValuationButton && props.asset.property_valuation_period && <div
 					className="mt-1 text-[10px] text-gray-500"
@@ -166,7 +158,7 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 					Index-Schätzung · {formatHousePriceIndexPeriod(props.asset.property_valuation_period)}
 				</div>}
 				{props.showPropertyValuationButton && propertyValueError && <div role="alert" className="mt-1 text-xs text-amber-300">{propertyValueError}</div>}
-				{props.asset.quote?.error && <div className="text-xs text-amber-300">{props.asset.quote.error}</div>}
+				{showMarketPrice && props.asset.quote?.error && <div className="text-xs text-amber-300">{props.asset.quote.error}</div>}
 			</TableCell>
 
 			{/* Current Invest */}
@@ -219,7 +211,7 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
     </tr>
 		{showTransactions && (
 			<tr data-testid={"asset-transactions-" + props.asset.ID} className="bg-slate-950/50 border-b border-blue-500/20">
-				<td colSpan={props.hideRealizedGainLoss ? 12 : 13} className="px-10 py-4">
+				<td colSpan={props.hideRealizedGainLoss ? 11 : 12} className="px-10 py-4">
 					{assetTransactions.length === 0 ? (
 						<div className="text-sm text-gray-500 italic">No transactions for this asset.</div>
 					) : (
@@ -280,10 +272,6 @@ export default function AssetListItem(props: {i: number, asset:Asset, hideRealiz
 		dispatch(assetCreationReducer.setPropertyMonthlyRentInput(String(props.asset.property_monthly_rent || 0)))
 		dispatch(assetCreationReducer.setPropertyMonthlyCostsInput(String(props.asset.property_monthly_costs || 0)))
 		dispatch(appStateReducer.setShowAssetOverlay(true))
-	}
-
-	function toggleIsWatched(asset: Asset) {
-		dispatch(assetReducer.setIsWatched({asset, is_watched: !asset.is_watched}))
 	}
 
 	function refreshPropertyValue(event: MouseEvent<HTMLButtonElement>) {

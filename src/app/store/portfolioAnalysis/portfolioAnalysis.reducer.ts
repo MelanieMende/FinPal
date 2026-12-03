@@ -1,6 +1,7 @@
 import { createAsyncThunk, createSlice, type PayloadAction, type ThunkDispatch, type UnknownAction } from '@reduxjs/toolkit';
 import { analysisPriceRefreshProgress, loadPricesAndDividends } from '../assets/assets.reducer';
 import { buildAnalysisPositions, DEFAULT_ANALYSIS_MODEL } from '../../utils/portfolioAnalysis';
+import { analysisAssetPositions, buildOpenOrderAssets } from '../../utils/openOrderAnalysis';
 import { MARKET_PRICE_UPDATED_AT_KEY } from '../../utils/syncTimestamps';
 import { resolveAcquisitionHistory, resolveTaxContext } from '../../utils/investorFacts';
 import type { PortfolioAnalysisRequest, PortfolioAnalysisResult, PortfolioAnalysisProgress, SavedPortfolioAnalysis, ResearchAsset } from '../../utils/portfolioAnalysis';
@@ -22,7 +23,7 @@ function appendLogProgress(state: AnalysisState, progress: PortfolioAnalysisProg
   if (log.entries.length > 1000) log.entries.splice(1, log.entries.length - 1000);
 }
 function startLog(state: AnalysisState, request: PortfolioAnalysisRequest) {
-  const assetNames = Object.fromEntries(request.positions.map(p => [p.id, p.name]));
+  const assetNames = Object.fromEntries(analysisAssetPositions(request.positions, request.openOrderAssets ?? []).map(p => [p.id, p.name]));
   const scope = request.targetAssetId === undefined ? 'Gesamtportfolio' : assetNames[request.targetAssetId] ?? `Asset ${request.targetAssetId}`;
   state.log = { startedAt: state.startedAt, status: 'running', title: `KI-Analyse · ${scope}`,
     assetNames, entries: [{ at: state.startedAt, message: `KI-Analyse gestartet · ${request.provider === 'api' ? 'OpenAI API' : 'ChatGPT'} · ${request.provider === 'api' ? DEFAULT_ANALYSIS_MODEL : request.model || 'Kein Modell'} · Reasoning: ${request.reasoningEffort ?? 'low'}.` }] };
@@ -71,13 +72,15 @@ export const analyzePortfolio = createAsyncThunk<
       dispatch(analysisProgressReceived({ progress, requestId }));
     });
     await dispatch(loadPricesAndDividends({
-      assetIDs: request.positions.map(position => position.id),
+      assetIDs: analysisAssetPositions(request.positions, request.openOrderAssets ?? []).map(position => position.id),
       preferTradeRepublicPrice: false, includeDividends: false, analysisPriceRefresh: true,
     })).unwrap();
     const refreshedRequest = { ...request,
       positions: buildAnalysisPositions(getState().assets),
       priceUpdatedAt: localStorage.getItem(MARKET_PRICE_UPDATED_AT_KEY) ?? request.priceUpdatedAt,
     };
+    if (request.openOrderAssets?.length) refreshedRequest.openOrderAssets = buildOpenOrderAssets(getState().assets,
+      request.openOrderAssets.flatMap(entry => entry.orders));
     const investorContext = request.investorContext;
     if (investorContext) refreshedRequest.investorContext = {
       ...investorContext,
@@ -90,7 +93,8 @@ export const analyzePortfolio = createAsyncThunk<
     let profileSnapshot: unknown = request.profile;
     try { profileSnapshot = JSON.parse(snapshot).profile ?? profileSnapshot; } catch { /* Legacy caller without a JSON snapshot. */ }
     const refreshedSnapshot = JSON.stringify({ positions: refreshedRequest.positions, profile: profileSnapshot, priceUpdatedAt: refreshedRequest.priceUpdatedAt,
-      ...(refreshedRequest.investorContext ? { investorContext: refreshedRequest.investorContext } : {}), transactionIds });
+      ...(refreshedRequest.investorContext ? { investorContext: refreshedRequest.investorContext } : {}),
+      ...(refreshedRequest.openOrderAssets?.length ? { openOrderAssets: refreshedRequest.openOrderAssets } : {}), transactionIds });
     const analyze = window.API.analyzePortfolio;
     if (!analyze) throw new Error('Bitte FinPal neu starten, um die KI-Analyse zu laden.');
     const report = await analyze(refreshedRequest, refreshedSnapshot);
@@ -107,11 +111,15 @@ export const refreshPortfolioForecast = createAsyncThunk<
 >('portfolioAnalysis/refreshForecast', async ({ request, snapshot, assetId }, { dispatch, getState, requestId, rejectWithValue }) => {
   const transactionIds = getState().transactions.map(transaction => transaction.ID);
   try {
-    await dispatch(loadPricesAndDividends({ assetIDs: assetId === undefined ? request.positions.map(position => position.id) : [assetId], preferTradeRepublicPrice: false, includeDividends: false })).unwrap();
+    await dispatch(loadPricesAndDividends({ assetIDs: assetId === undefined
+      ? analysisAssetPositions(request.positions, request.openOrderAssets ?? []).map(position => position.id) : [assetId],
+    preferTradeRepublicPrice: false, includeDividends: false })).unwrap();
     const refreshedRequest = { ...request, positions: buildAnalysisPositions(getState().assets),
       priceUpdatedAt: localStorage.getItem(MARKET_PRICE_UPDATED_AT_KEY) ?? request.priceUpdatedAt };
     delete refreshedRequest.targetAssetId;
     delete refreshedRequest.refreshMarketForecasts;
+    if (request.openOrderAssets?.length) refreshedRequest.openOrderAssets = buildOpenOrderAssets(getState().assets,
+      request.openOrderAssets.flatMap(entry => entry.orders));
     if (request.investorContext) refreshedRequest.investorContext = {
       ...request.investorContext,
       assets: request.investorContext.assets.map(facts => {
@@ -120,9 +128,14 @@ export const refreshPortfolioForecast = createAsyncThunk<
       }),
     };
     let profileSnapshot: unknown = request.profile;
-    try { profileSnapshot = JSON.parse(snapshot).profile ?? profileSnapshot; } catch { /* Legacy caller without a JSON snapshot. */ }
+    let orderSnapshot: unknown;
+    try {
+      profileSnapshot = JSON.parse(snapshot).profile ?? profileSnapshot;
+      orderSnapshot = JSON.parse(getState().portfolioAnalysis.resultSnapshot).openOrderAssets;
+    } catch { /* Legacy caller without a JSON snapshot. */ }
     const refreshedSnapshot = JSON.stringify({ positions: refreshedRequest.positions, profile: profileSnapshot, priceUpdatedAt: refreshedRequest.priceUpdatedAt,
-      ...(refreshedRequest.investorContext ? { investorContext: refreshedRequest.investorContext } : {}), transactionIds });
+      ...(refreshedRequest.investorContext ? { investorContext: refreshedRequest.investorContext } : {}),
+      ...(orderSnapshot ? { openOrderAssets: orderSnapshot } : {}), transactionIds });
     dispatch(analysisProgressReceived({ progress: { stage: 'forecast', lastActivityAt: Date.now() }, requestId }));
     if (!window.API.refreshPortfolioForecast) throw new Error('Bitte FinPal neu starten, um Forecasts einzeln zu aktualisieren.');
     const refreshed = await window.API.refreshPortfolioForecast(refreshedRequest, assetId, refreshedSnapshot);

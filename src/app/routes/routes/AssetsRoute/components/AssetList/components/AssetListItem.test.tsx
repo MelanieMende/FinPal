@@ -5,6 +5,18 @@ import AssetsRoute from './../../../AssetsRoute';
 
 describe('AssetsListItem component', () => {
 
+  it.each([undefined, 0])('shows a gray dash for an unavailable market price (%s)', async price => {
+    const asset = { ID: 1, name: 'Testaktie', type: 'Stock', current_shares: 1, price } as Asset;
+    await act(async () => {
+      render(<table><tbody><AssetListItem i={1} asset={asset} /></tbody></table>);
+    });
+
+    const placeholder = screen.getByRole('img', { name: 'Kein aktueller Kurswert' });
+    expect(placeholder).toHaveTextContent('–');
+    expect(placeholder).toHaveClass('text-gray-400');
+    expect(screen.getByTestId('current-price-1')).toContainElement(placeholder);
+  });
+
   it('labels an unconvertible quote and omits fictitious unrealized losses', async () => {
     const asset = { ID: 1, name: 'Unknown FX', type: 'Stock', current_shares: 2, current_invest: -500,
       quote: { valuationCurrency: 'unknown', error: 'Kein EUR-Wechselkurs.' } } as Asset;

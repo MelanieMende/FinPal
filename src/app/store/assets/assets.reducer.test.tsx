@@ -63,6 +63,36 @@ describe('AssetCreation reducer', () => {
 
   describe('Assets Thunks', () => {
 
+    it('refreshes only held assets and assets with an assigned open order', async () => {
+      const assets = [
+        { ID: 1, symbol: 'HELD', current_shares: 2, is_watched: false },
+        { ID: 2, symbol: 'ORDER', isin: 'US0378331005', current_shares: 0, is_watched: false },
+        { ID: 3, symbol: 'WATCH', current_shares: 0, is_watched: true },
+        { ID: 4, symbol: 'DUP1', isin: 'US5949181045', current_shares: 0, is_watched: true },
+        { ID: 5, symbol: 'DUP2', isin: 'US5949181045', current_shares: 0, is_watched: true },
+      ].map(asset => ({ ...asset, name: asset.symbol, type: 'Stock' })) as Asset[];
+      const sendToYahooFinanceAPI = jest.fn().mockResolvedValue(null);
+      const getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ snapshot: {
+        orders: [{ id: 'buy', isin: 'us0378331005', side: 'buy' }, { id: 'ambiguous', isin: 'US5949181045', side: 'buy' }],
+        fetchedAt: '2026-12-03T18:44:00Z',
+      } });
+      window.API = {
+        sendToDB: jest.fn(), sendToYahooFinanceAPI, getTradeRepublicOpenOrders,
+      };
+      const store = setupStore({ assets });
+      await store.dispatch(assetsReducer.loadPricesAndDividends({ includeDividends: false })).unwrap();
+      expect(sendToYahooFinanceAPI.mock.calls.map(([request]) => request.symbol)).toEqual(['HELD', 'ORDER']);
+
+      sendToYahooFinanceAPI.mockClear();
+      await store.dispatch(assetsReducer.loadPricesAndDividends({ assetIDs: [3], includeDividends: false })).unwrap();
+      await store.dispatch(assetsReducer.loadPricesAndDividends({ assetIDs: [], includeDividends: false })).unwrap();
+      expect(sendToYahooFinanceAPI).not.toHaveBeenCalled();
+
+      getTradeRepublicOpenOrders.mockResolvedValue({ snapshot: { orders: [], fetchedAt: '2026-12-03T19:00:00Z' } });
+      await store.dispatch(assetsReducer.loadPricesAndDividends({ includeDividends: false })).unwrap();
+      expect(sendToYahooFinanceAPI.mock.calls.map(([request]) => request.symbol)).toEqual(['HELD']);
+    });
+
     it('recalculates a property value from the purchase-quarter index and persists its provenance', async () => {
       const property = {
         ID: 7, type: 'RealEstate', property_purchase_price: 200000, property_purchase_date: '2013-06-11',
@@ -159,7 +189,7 @@ describe('AssetCreation reducer', () => {
   });
 
   it('does not need a working FX service for a direct EUR quote', async () => {
-    const asset = { ID: 903, name: 'EUR', symbol: 'EUR', is_watched: true } as Asset;
+    const asset = { ID: 903, name: 'EUR', symbol: 'EUR', is_watched: true, current_shares: 1 } as Asset;
     window.API = {
       sendToDB: jest.fn(),
       sendToYahooFinanceAPI: jest.fn().mockResolvedValue({ price: { regularMarketPrice: 100, currency: 'EUR' } }),
@@ -192,7 +222,7 @@ describe('AssetCreation reducer', () => {
 
 	it('prefers a cached Trade Republic quote and average buy-in over Yahoo', async () => {
 		const dispatch = jest.fn();
-		const asset = { ID: 31, type: 'Crypto', name: 'Bitcoin', symbol: 'BTC', is_watched: true } as Asset;
+		const asset = { ID: 31, type: 'Crypto', name: 'Bitcoin', symbol: 'BTC', is_watched: true, current_shares: 1 } as Asset;
 		const sendToYahooFinanceAPI = jest.fn();
 		window.API = {
 			sendToDB: jest.fn(),
@@ -231,7 +261,7 @@ describe('AssetCreation reducer', () => {
 	it('refreshes the market price between syncs while preserving the Trade Republic average buy-in', async () => {
 		localStorage.removeItem(MARKET_PRICE_UPDATED_AT_KEY);
 		const dispatch = jest.fn();
-		const asset = { ID: 31, type: 'Crypto', name: 'Bitcoin', symbol: 'BTC', is_watched: true } as Asset;
+		const asset = { ID: 31, type: 'Crypto', name: 'Bitcoin', symbol: 'BTC', is_watched: true, current_shares: 1 } as Asset;
 		window.API = {
 			sendToDB: jest.fn(),
 			sendToYahooFinanceAPI: jest.fn().mockResolvedValue({
@@ -282,7 +312,7 @@ describe('AssetCreation reducer', () => {
 
 	it('keeps a fresh matching Trade Republic quote when a market reply is implausibly high', async () => {
 		const dispatch = jest.fn();
-		const asset = { ID: 34, type: 'Stock', name: 'SpaceX', symbol: 'SPCX', isin: 'US84615Q1031', is_watched: true } as Asset;
+		const asset = { ID: 34, type: 'Stock', name: 'SpaceX', symbol: 'SPCX', isin: 'US84615Q1031', is_watched: true, current_shares: 1 } as Asset;
 		window.API = {
 			sendToDB: jest.fn(),
 			sendToYahooFinanceAPI: jest.fn().mockResolvedValue({ price: { regularMarketPrice: 276.8, currency: 'EUR' } }),
@@ -356,7 +386,7 @@ describe('AssetCreation reducer', () => {
 	it('does not mark an unusable market quote as updated', async () => {
 		localStorage.removeItem(MARKET_PRICE_UPDATED_AT_KEY);
 		const dispatch = jest.fn();
-		const asset = { ID: 32, type: 'Stock', name: 'Unavailable', symbol: 'BAD', is_watched: true } as Asset;
+		const asset = { ID: 32, type: 'Stock', name: 'Unavailable', symbol: 'BAD', is_watched: true, current_shares: 1 } as Asset;
 		window.API = {
 			sendToDB: jest.fn(),
 			sendToYahooFinanceAPI: jest.fn().mockResolvedValue({ price: { regularMarketPrice: 0, currency: 'EUR' } }),

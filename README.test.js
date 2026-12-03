@@ -46,8 +46,9 @@ describe('README.md Tests', () => {
 		expect(diagram).toContain('Kein automatischer Blocker');
 		expect(diagram).toContain('Konkreter Hinderungsgrund?');
 		expect(diagram).toContain('Kaufen · Halten · Verkaufen');
-		expect(diagram).toContain('Gehaltene Assets nacheinander');
-		expect(diagram).toContain('Forecasts laden und Modell berechnen');
+		expect(diagram).toContain('Forecasts für Analyse-Assets ermitteln');
+		expect(diagram).toContain('Offene Orders bewerten');
+		expect(diagram).toContain('Vollständige Asset-Karte auch bei null Bestand');
 		expect(diagram).toContain('Primärberichte laden');
 		expect(diagram).toContain('Unverändert: Cache');
 	});

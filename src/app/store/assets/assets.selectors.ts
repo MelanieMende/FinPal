@@ -54,13 +54,14 @@ export function selectAssetsWithUpcomingDividends(state: Asset[]) {
 	return assets_with_upcoming_dividends
 }
 
-export function selectAssetsSortedByProfitLoss(state: Asset[], direction:'asc'|'desc') {
+export function selectAssetsSortedByProfitLoss(state: Asset[], direction:'asc'|'desc', hasOpenOrder: (assetId: number) => boolean = () => false) {
   const ipoAssets = state.filter((asset:Asset) => asset.type === 'IPO')
   const otherAssets = state.filter((asset:Asset) => asset.type !== 'IPO')
   const active = otherAssets.filter((asset:Asset) => asset.type === 'RealEstate'
 		? get_current_value(asset) !== 0
 		: asset.current_shares != 0 && asset.current_shares != null)
 	const inactive = otherAssets.filter((asset:Asset) => !active.includes(asset))
+		.sort((a, b) => Number(hasOpenOrder(b.ID)) - Number(hasOpenOrder(a.ID)))
 	const sorted = active.slice().sort((a:Asset, b:Asset) => sortBy(a, b, 'current_profit_loss_percentage', direction))
 	const all = ipoAssets.concat(sorted, inactive)
   return all

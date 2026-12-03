@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { formatSyncTime } from '../utils/syncTimestamps';
 import type { TradeRepublicOpenOrder, TradeRepublicOpenOrdersSnapshot } from '../utils/tradeRepublicOpenOrders';
 
@@ -33,10 +34,11 @@ export function TradeRepublicOrderSyncStatus({ error, fetchedAt, count, coverage
   return null;
 }
 
-export default function TradeRepublicOrderList({ orders, fetchedAt, unassigned = false }: {
+export default function TradeRepublicOrderList({ orders, fetchedAt, unassigned = false, renderReview }: {
   orders?: TradeRepublicOpenOrder[];
   fetchedAt?: string;
   unassigned?: boolean;
+  renderReview?: (order: TradeRepublicOpenOrder) => ReactNode;
 }) {
   if (!orders?.length) return null;
   return <section aria-label={unassigned ? 'Offene Orders ohne eindeutige Asset-Zuordnung' : 'Offene Trade-Republic-Orders'}
@@ -51,7 +53,7 @@ export default function TradeRepublicOrderList({ orders, fetchedAt, unassigned =
           : order.quantity != null ? `Ordermenge ${quantity.format(order.quantity)}` : undefined,
         order.limit != null ? `Limit ${price(order.limit, order.currency)}` : undefined,
         order.stop != null ? `Stop ${price(order.stop, order.currency)}` : undefined,
-      ].filter(Boolean).join(' · ')}</li>)}
+      ].filter(Boolean).join(' · ')}{renderReview?.(order)}</li>)}
     </ul>
     {fetchedAt && <p className="m-0 text-gray-400">Stand {formatSyncTime(fetchedAt)}</p>}
   </section>;

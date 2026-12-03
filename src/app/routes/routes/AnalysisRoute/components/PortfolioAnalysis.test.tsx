@@ -7,6 +7,7 @@ import { setDividendsInternal } from '../../../../store/dividends/dividends.redu
 import { analysisProgressReceived, analyzePortfolio, ANALYSIS_LOG_KEY } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import AssetList from '../../AssetsRoute/components/AssetList/AssetList';
 import { buildAnalysisPositions } from '../../../../utils/portfolioAnalysis';
+import { orderBasis } from '../../../../utils/openOrderAnalysis';
 import PortfolioAnalysis, { ANALYSIS_PROFILE_KEY, ANALYSIS_MODEL_KEY, ANALYSIS_REASONING_KEY, AssetRecommendationStatus, AssetResearchIndicator, PrimaryDocumentsIndicator, RiskReview, comparableAnalysisSnapshot, primaryFreshnessNeedsCheck } from './PortfolioAnalysis';
 import AnalysisRoute from '../AnalysisRoute';
 import { MARKET_PRICE_UPDATED_AT_KEY, MARKET_PRICE_UPDATED_EVENT } from '../../../../utils/syncTimestamps';
@@ -52,13 +53,17 @@ async function openAISettings() {
 it.each([false, true])('displays broker orders by asset with and without a saved analysis (%s)', async (saved) => {
   const held = { ...assets[0], isin: 'US0000000001' };
   const prospective = { ...assets[2], isin: 'US0000000002', name: 'Kaufziel' };
-  window.API.getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:00:00Z', orders: [
-    { id: 'sale', isin: held.isin, side: 'sell', remainingQuantity: 1 },
-    { id: 'buy', isin: prospective.isin, side: 'buy', remainingQuantity: 3 },
-  ] } });
+  const sell = { id: 'sale', isin: held.isin, side: 'sell' as const, remainingQuantity: 1 };
+  const buy = { id: 'buy', isin: prospective.isin, side: 'buy' as const, remainingQuantity: 3 };
+  window.API.getTradeRepublicOpenOrders = jest.fn().mockResolvedValue({ snapshot: { fetchedAt: '2026-12-03T10:00:00Z', orders: [sell, buy] } });
   const store = setupStore({ assets: [held, prospective] });
   if (saved) {
     const report = await window.API.analyzePortfolio!({} as never);
+    report.mode = 'ai';
+    report.openOrderReviews = [
+      { assetId: held.ID, orderBasis: orderBasis(sell), decision: 'Beibehalten', rationale: 'Verkaufsorder geprüft.', sourceIndexes: [0] },
+      { assetId: prospective.ID, orderBasis: orderBasis(buy), decision: 'Ändern', rationale: 'Kauforder geprüft.', sourceIndexes: [0] },
+    ];
     const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = {
       provider: 'api', positions: buildAnalysisPositions([held, prospective]), priceUpdatedAt: null,
       profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 },
@@ -70,6 +75,14 @@ it.each([false, true])('displays broker orders by asset with and without a saved
   expect(sale.closest('article')).toHaveTextContent(held.name);
   expect(screen.getByText('Kauf · 3 offen').closest('article')).toHaveTextContent(prospective.name);
   expect(screen.getAllByRole('region', { name: 'Offene Trade-Republic-Orders' })).toHaveLength(2);
+  if (saved) {
+    const card = screen.getByRole('region', { name: 'KI-Analyseergebnis für Kaufziel' }).closest('article')!;
+    expect(card).toHaveTextContent('Kauforder geprüft.');
+    expect(sale.closest('article')).toHaveTextContent('Verkaufsorder geprüft.');
+    for (const name of ['Aktueller Kurs für Kaufziel', 'Online-Recherche für Kaufziel', 'Unternehmens- und Produktrisiken', 'Prognose und Zielgewichtung Kaufziel'])
+      expect(within(card).getByRole('region', { name })).toBeVisible();
+    expect(within(card).getByLabelText('Kosten- und Steuerprüfung der Order')).toBeVisible();
+  }
 });
 
 it('shows cached search results for a held asset without a saved recommendation', async () => {

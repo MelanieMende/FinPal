@@ -6,7 +6,7 @@ import { bitcoinMiCarSource, bitcoinMiningPoolSource, bitcoinPrimarySources, ger
   isBitcoinResearchPosition, knownResearchSources } from './portfolioResearch';
 import { TradeRepublicContractDocumentStore } from './tradeRepublicContractDocuments';
 import { TradeRepublicSessionRequiredError } from './tradeRepublicSession';
-import { managementLiquidityOutlook, operatingLiquidityOutlook } from './assetRiskPolicy';
+import { managementLiquidityOutlook, operatingLiquidityOutlook, workingCapitalLiquidityOutlook } from './assetRiskPolicy';
 
 export interface RiskDocument {
   source: AnalysisSource;
@@ -181,13 +181,23 @@ const TREASURY_OFFERING_2020 = 'https://www.treasurydirect.gov/instit/annceresul
 const APOLLO_ELTIF_ISIN = 'LU3170240538';
 const APOLLO_ELTIF_KID_ARCHIVE = 'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf';
 const APOLLO_ELTIF_PAGE = 'https://www.apollo.com/agpm-eltif';
-const stockExcerptVersion = (isin: string) => 6 + (isin === 'DE0008430026' ? 4
+const stockExcerptVersion = (isin: string) => 7 + (isin === 'DE0008430026' ? 4
   : isin === 'DE0008232125' ? 4
   : ['US5801351017', 'DK0062498333', 'US6701002056', 'DE0007030009', 'US6092071058'].includes(isin) ? 3
     : isin === 'US84615Q1031' ? 5 : 2);
 const apolloEltifDocumentUrl = (url: string) => url === APOLLO_ELTIF_KID_ARCHIVE;
-const treasuryAuctionUrl = (url: string) => /^https:\/\/www\.treasurydirect\.gov\/instit\/annceresult\/press\/preanre\/2020\/(?:R_20200819_3|A_20201015_1)\.pdf$/i.test(url);
-const treasuryGeneralUrl = (url: string) => [
+const TREASURY_AUCTION_PDFS = 'https://www.treasurydirect.gov/instit/annceresult/press/preanre/';
+const TREASURY_AUCTION_INDEX = 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/auctions_query';
+const treasuryAuctionFile = /^([AR])_((\d{4})(\d{2})(\d{2}))_\d+\.pdf$/;
+function treasuryAuctionDate(url: string): string | null {
+  if (!url.startsWith(TREASURY_AUCTION_PDFS)) return null;
+  const [folder, filename, extra] = url.slice(TREASURY_AUCTION_PDFS.length).split('/');
+  const match = treasuryAuctionFile.exec(filename ?? '');
+  if (extra !== undefined || !match || folder !== match[3]) return null;
+  return `${match[3]}-${match[4]}-${match[5]}`;
+}
+export const treasuryAuctionUrl = (url: string) => treasuryAuctionDate(url) !== null;
+export const treasuryGeneralUrl = (url: string) => [
   'https://www.treasurydirect.gov/research-center/history-of-marketable-securities/',
   'https://www.treasurydirect.gov/marketable-securities/',
   'https://www.treasurydirect.gov/marketable-securities/selling-marketable-securities/',
@@ -208,7 +218,7 @@ const lufthansaReportLinks = (html: string, baseUrl: string, now: number): strin
   .filter(url => new URL(url).hostname === 'investor-relations.lufthansagroup.com'
     && new URL(url).pathname.startsWith('/fileadmin/downloads/en/financial-reports/')
     && !!lufthansaReportPeriod(url) && Date.parse(lufthansaReportPeriod(url)!) <= now);
-const SEC_CIK_BY_ISIN: Record<string, string> = {
+export const SEC_CIK_BY_ISIN: Readonly<Record<string, string>> = {
   US0530151036: '0000008670',
   US5801351017: '0000063908',
   US6092071058: '0001103982',
@@ -251,6 +261,7 @@ const officialProductHost = (host: string) => PRODUCT_HOSTS.some(domain => host 
 const keywordGroups = [
   operatingLiquidityOutlook,
   managementLiquidityOutlook,
+  workingCapitalLiquidityOutlook,
   /\b(?:issued|placed|issuance of)\b[\s\S]{0,100}?\b(?:bonds?|notes?)\b[\s\S]{0,180}?\b(?:maturing|matures?|maturity|due)\b[\s\S]{0,60}?\b20\d{2}\b/ig,
   /we believe[^.]{0,500}?(?:cash|liquidity|financial resources)[^.]{0,500}?(?:sufficient|adequate)[^.]{0,350}?(?:12|twelve)\s+months[^.]*\./ig,
   /principal amount of\s+(?:approximately\s+)?\$\s*[\d,.]+\s+(?:million|billion)\s*,?\s*maturing\s+in\s+[A-Za-z]+\s+20\d{2}/ig,
@@ -347,10 +358,11 @@ const bitcoinKeywords = [
   /§\s*23[\s\S]{0,180}?private Veräußerungsgeschäfte/ig,
 ];
 const treasuryBondKeywords = [
-  /912810SQ2/ig,
-  /Interest Rate\s+1-1\/8%/ig,
-  /Interest Payment Dates\s+February 15 and August 15/ig,
-  /Maturity Date\s+August 15,? 2040/ig,
+  /\bInterest Rate\b/ig,
+  /\bInterest Payment Dates\b/ig,
+  /\bMaturity Date\b/ig,
+  /\bAccrued Interest\b/ig,
+  /\bUniform Offering Circular\b(?=[\s\S]{0,180}?\b31\s+CFR\s+Part\s+356\b)/ig,
   /direct obligations of the U\.S\. government/ig,
   /backed by the full faith and credit of the United States government/ig,
   /sell it before it matures|sell a Treasury marketable security/ig,
@@ -462,7 +474,8 @@ export function riskExcerpt(html: string, type: AnalysisPosition['type'] = 'Stoc
   const lufthansa = type === 'Stock' && isin === 'DE0008232125';
   const rheinmetall = type === 'Stock' && isin === 'DE0007030009';
   const mondelez = type === 'Stock' && isin === 'US6092071058';
-  const treasuryBond = type === 'Bond' && isin === TREASURY_BOND_ISIN;
+  const treasuryBond = type === 'Bond' && /^US[A-Z0-9]{9}\d$/.test(isin)
+    && (isin === TREASURY_BOND_ISIN || /\bTREASURY (?:OFFERING ANNOUNCEMENT|AUCTION RESULTS)\b/i.test(plain));
   const apolloEltif = type === 'Fund' && isin === APOLLO_ELTIF_ISIN;
   const germanFundKid = (type === 'Fund' || type === 'ETF') && /^Basisinformationsblatt\s*$/im.test(plain);
   const patterns = insurance ? insuranceKeywords : type === 'Stock'
@@ -470,7 +483,7 @@ export function riskExcerpt(html: string, type: AnalysisPosition['type'] = 'Stoc
       : mondelez ? [...mondelezKeywords, ...keywordGroups] : spaceX ? [...spaceXKeywords, ...keywordGroups] : keywordGroups
     : type === 'Crypto' ? [...bitcoinKeywords, ...productKeywords]
       : qdve ? [...qdveKeywords, ...productKeywords] : vgwd ? [...vgwdKeywords, ...productKeywords]
-      : treasuryBond ? [...treasuryBondKeywords, ...productKeywords]
+      : treasuryBond ? [new RegExp(`\\b${isin.slice(2, -1)}\\b`, 'gi'), ...treasuryBondKeywords, ...productKeywords]
         : germanFundKid ? [...germanFundKidKeywords, ...productKeywords]
         : apolloEltif ? [...apolloEltifKeywords, ...productKeywords] : productKeywords;
   if (lufthansa) {
@@ -656,7 +669,7 @@ const BROKER_KID_EXCERPT_VERSION = 4;
 
 export class PrimaryRiskResearch {
   private readonly cache = new Map<string, RiskDocument>();
-  private readonly freshnessChecks = new Map<string, { sources: string[]; checkedAt: number; newerReportAvailable: boolean; succeeded?: boolean; error?: string; method?: 'financialfilings' | 'ishares' | 'vanguard' | 'trade-republic-kid'; brokerKid?: RiskDocument; discovered?: AnalysisSource[]; filings?: { source: AnalysisSource; period: string; issuer: string }[]; directory?: AnalysisSource[]; coverage?: 'sec-no-periodic-reports' | 'sec-prospectus-incomplete' | 'provider-incomplete' | 'period-comparison-incomplete' }>();
+  private readonly freshnessChecks = new Map<string, { sources: string[]; checkedAt: number; newerReportAvailable: boolean; succeeded?: boolean; error?: string; method?: 'financialfilings' | 'ishares' | 'vanguard' | 'trade-republic-kid' | 'treasury-auctions'; brokerKid?: RiskDocument; discovered?: AnalysisSource[]; filings?: { source: AnalysisSource; period: string; issuer: string }[]; directory?: AnalysisSource[]; coverage?: 'sec-no-periodic-reports' | 'sec-prospectus-incomplete' | 'provider-incomplete' | 'period-comparison-incomplete' }>();
   private readonly freshnessInFlight = new Map<string, Promise<ReturnType<PrimaryRiskResearch['publicationStatus']>>>();
   private readonly submissions = new Map<string, { fetchedAt: number; filings: ReturnType<typeof secUrls> }>();
   private readonly cikCache = new Map<string, { fetchedAt: number; cik: string | null; prospectus?: string; newerProspectus?: { url: string; title: string } }>();
@@ -762,20 +775,56 @@ export class PrimaryRiskResearch {
     const canadianApi = position.type === 'Stock' && /^CA[A-Z0-9]{10}$/.test(isin) && !!this.filingsKey?.();
     const periodApi = position.type === 'Stock' && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin) && !!this.filingsKey?.()
       && sources.some(source => /^\d{4}-\d{2}-\d{2}$/.test(this.cache.get(source.url)?.period ?? ''));
-    const supported = (['ETF', 'Fund'].includes(position.type) && !!vanguardProductPage(sources)) || (position.type === 'ETF' && !!iSharesProductPage(sources)) || canadianApi || periodApi || isin === 'DE0008232125' || (position.type === 'Stock' && !!(SEC_CIK_BY_ISIN[isin] || this.cikCache.get(isin)?.cik)) || this.hasBrokerKidCheck(position);
+    const treasuryAuctions = position.type === 'Bond' && /^US[A-Z0-9]{9}\d$/.test(isin)
+      && sources.some(source => treasuryAuctionUrl(source.url) && this.cache.get(source.url)?.identity === isin);
+    const supported = treasuryAuctions || (['ETF', 'Fund'].includes(position.type) && !!vanguardProductPage(sources)) || (position.type === 'ETF' && !!iSharesProductPage(sources)) || canadianApi || periodApi || isin === 'DE0008232125' || (position.type === 'Stock' && !!(SEC_CIK_BY_ISIN[isin] || this.cikCache.get(isin)?.cik)) || this.hasBrokerKidCheck(position);
     const urls = sources.map(source => source.url).sort();
     const saved = this.freshnessChecks.get(isin);
     const matching = saved && JSON.stringify(saved.sources) === JSON.stringify(urls) ? saved : undefined;
     const fresh = !!matching && matching.checkedAt <= this.now() && this.now() - matching.checkedAt < DAY;
     const succeeded = saved ? saved.succeeded !== false : null;
     return { freshnessSupported: supported, freshnessCheckedAt: saved ? new Date(saved.checkedAt).toISOString() : null,
-      ...(matching?.method ? { freshnessMethod: matching.method } : {}),
+      ...(treasuryAuctions ? { freshnessMethod: 'treasury-auctions' as const } : matching?.method ? { freshnessMethod: matching.method } : {}),
       ...(matching?.discovered ? { discoveredReports: matching.discovered } : {}),
       ...(matching?.succeeded === false && matching.error ? { freshnessError: matching.error } : {}),
       freshnessCheckSucceeded: succeeded, freshnessDue: !fresh,
       ...(matching?.coverage && matching.coverage !== 'provider-incomplete' ? { freshnessCoverage: matching.coverage } : {}),
       newerReportAvailable: !!matching && matching.newerReportAvailable,
       publicationCheckVerified: !!matching && succeeded === true && fresh && (!matching.coverage || matching.method === 'financialfilings' && matching.coverage === 'provider-incomplete') };
+  }
+  private async checkTreasuryAuctions(isin: string, sources: AnalysisSource[]) {
+    const cusip = isin.slice(2, -1);
+    const endpoint = new URL(TREASURY_AUCTION_INDEX);
+    endpoint.searchParams.set('filter', `cusip:eq:${cusip}`);
+    endpoint.searchParams.set('fields', 'cusip,auction_date,pdf_filenm_announcemt,pdf_filenm_comp_results');
+    endpoint.searchParams.set('sort', '-auction_date');
+    const response = await this.requestFetch(endpoint.href, { redirect: 'error', signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error('Das Auktionsverzeichnis des US-Finanzministeriums ist nicht erreichbar.');
+    const { data } = JSON.parse((await readResponseBuffer(response, 500_000)).toString('utf8')) as {
+      data?: { cusip?: unknown; auction_date?: unknown; pdf_filenm_announcemt?: unknown; pdf_filenm_comp_results?: unknown }[];
+    };
+    if (!Array.isArray(data) || !data.length || data.some(row => row?.cusip !== cusip
+      || typeof row.auction_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.auction_date))) {
+      throw new Error('Das Auktionsverzeichnis enthält keine eindeutigen Daten zur CUSIP.');
+    }
+    const latest = data.sort((a, b) => String(b.auction_date).localeCompare(String(a.auction_date)))[0];
+    const directory: AnalysisSource[] = [];
+    for (const [prefix, filename, title] of [
+      ['A', latest.pdf_filenm_announcemt, 'TreasuryDirect – Auktionsankündigung'],
+      ['R', latest.pdf_filenm_comp_results, 'TreasuryDirect – Auktionsergebnis'],
+    ] as const) {
+      if (filename === null || filename === 'null') continue;
+      const match = typeof filename === 'string' ? treasuryAuctionFile.exec(filename) : null;
+      if (!match || match[1] !== prefix) throw new Error('Das Auktionsverzeichnis enthält einen ungültigen PDF-Dateinamen.');
+      const url = `${TREASURY_AUCTION_PDFS}${match[3]}/${filename}`;
+      directory.push({ url, title: `${title} vom ${treasuryAuctionDate(url)}` });
+    }
+    if (!directory.length) throw new Error('Das Auktionsverzeichnis enthält keine zugeordneten Auktionsunterlagen.');
+    const known = new Set(sources.filter(source => this.cache.get(source.url)?.identity === isin).map(source => source.url));
+    const discovered = directory.filter(source => !known.has(source.url));
+    this.freshnessChecks.set(isin, { sources: sources.map(source => source.url).sort(), checkedAt: this.now(), succeeded: true,
+      method: 'treasury-auctions', newerReportAvailable: discovered.length > 0, directory, discovered });
+    this.save();
   }
   private hasBrokerKidCheck(position: Pick<AnalysisPosition, 'isin' | 'type'>) {
     return !!this.readBrokerInstrument && ['Fund', 'ETF'].includes(position.type) && /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(position.isin.trim().toUpperCase());
@@ -838,9 +887,13 @@ export class PrimaryRiskResearch {
   private async performPublicationFreshness(position: Pick<AnalysisPosition, 'isin' | 'type'>, sources: AnalysisSource[]) {
     const isin = position.isin.trim().toUpperCase();
     if (!sources.length) throw new Error('Keine gespeicherten Berichte zum Abgleich vorhanden.');
-    const supported = this.publicationStatus(position, sources).freshnessSupported;
-    if (!supported) throw new Error('Für dieses Asset ist noch keine automatische Prüfung auf neue Berichte verfügbar.');
+    const status = this.publicationStatus(position, sources);
+    if (!status.freshnessSupported) throw new Error('Für dieses Asset ist noch keine automatische Prüfung auf neue Berichte verfügbar.');
     try {
+      if (status.freshnessMethod === 'treasury-auctions') {
+        await this.checkTreasuryAuctions(isin, sources);
+        return this.publicationStatus(position, sources);
+      }
       const productPage = position.type === 'ETF' ? iSharesProductPage(sources) : undefined;
       if (this.hasBrokerKidCheck(position) && !productPage && !vanguardProductPage(sources)) {
         await this.checkBrokerKid(isin, position.type, sources);
@@ -1079,7 +1132,7 @@ export class PrimaryRiskResearch {
       const prior = this.freshnessChecks.get(isin);
       const currentSources = sources.map(source => source.url).sort();
       const previousFinding = prior && JSON.stringify(prior.sources) === JSON.stringify(currentSources) && prior.newerReportAvailable;
-      const message = error instanceof Error && /^(FinancialFilings-Abfrage fehlgeschlagen \(HTTP \d+\)|Das Einreichungsverzeichnis|Die Einreichungen|Die Reihenfolge|Trade Republic:)/.test(error.message)
+      const message = error instanceof Error && /^(FinancialFilings-Abfrage fehlgeschlagen \(HTTP \d+\)|Das Einreichungsverzeichnis|Das Auktionsverzeichnis|Die Einreichungen|Die Reihenfolge|Trade Republic:)/.test(error.message)
         ? error.message.slice(0, 300) : 'Der Abruf oder die Verarbeitung der Berichtsdaten ist fehlgeschlagen.';
       const sameSources = prior && JSON.stringify(prior.sources) === JSON.stringify(currentSources);
       this.freshnessChecks.set(isin, { sources: currentSources, checkedAt: this.now(), newerReportAvailable: !!previousFinding, succeeded: false, error: message,
@@ -1373,6 +1426,15 @@ export class PrimaryRiskResearch {
     const issuerHost = ISSUER_HOST_BY_ISIN[position.isin.trim().toUpperCase()];
     const cik = await this.resolveCik(position, signal);
     let providerDirectory = this.freshnessChecks.get(isin);
+    if (forceRefresh && position.type === 'Bond') {
+      const loaded = this.cachedSources(position, []);
+      const status = this.publicationStatus(position, loaded);
+      if (status.freshnessMethod === 'treasury-auctions' && status.freshnessDue) {
+        try { await this.checkPublicationFreshness(position, loaded); }
+        catch { if (signal?.aborted) throw signal.reason; }
+        providerDirectory = this.freshnessChecks.get(isin);
+      }
+    }
     if (forceRefresh && providerDirectory?.method === 'financialfilings' && providerDirectory.coverage === 'period-comparison-incomplete'
       && providerDirectory.newerReportAvailable && !providerDirectory.filings && this.filingsKey?.()) {
       try { await this.checkPublicationFreshness(position, providerDirectory.sources.map(url => ({ title: '', url }))); }
@@ -1393,6 +1455,12 @@ export class PrimaryRiskResearch {
       (/\.(?:htm|html|pdf)(?:$|\?|\/)/i.test(url) ||
         (position.isin.trim().toUpperCase() === 'US47759T1007' && url.includes('/news-release-details/jinkosolar-announces-'))));
     candidates.unshift(...providerCandidates.keys(), ...cachedProvider.map(document => document.source.url));
+    const treasuryDirectory = position.type === 'Bond' && providerDirectory?.method === 'treasury-auctions'
+      ? (providerDirectory.directory ?? []).filter(source => treasuryAuctionUrl(source.url)) : [];
+    const cachedTreasurySources = position.type === 'Bond' ? [...this.cache.values()]
+      .filter(document => document.identity === isin && treasuryAuctionUrl(document.source.url)).map(document => document.source) : [];
+    const availableAuctions = forceRefresh ? treasuryDirectory : treasuryDirectory.filter(source => this.cache.get(source.url)?.identity === isin);
+    candidates.unshift(...[...availableAuctions, ...cachedTreasurySources].map(source => source.url));
     if (position.type === 'ETF' && providerDirectory?.method === 'ishares' && providerDirectory.succeeded
       && providerDirectory.directory && iSharesProductPage(providerDirectory.sources.map(url => ({ title: '', url })))) {
       candidates.unshift(iSharesProductPage(providerDirectory.sources.map(url => ({ title: '', url })))!);
@@ -1512,6 +1580,8 @@ export class PrimaryRiskResearch {
       ? providerDirectory.brokerKid : undefined;
     const loadedBrokerKid = brokerKid ?? [...this.cache.values()].find(doc => doc.identity === isin && doc.sourceProvider === 'trade-republic-kid');
     const documents: RiskDocument[] = loadedBrokerKid ? [loadedBrokerKid] : [];
+    const documentLimit = spaceX ? 1 : position.type === 'Bond' && isin === TREASURY_BOND_ISIN ? 5
+      : providerDirectory?.method === 'vanguard' && providerDirectory.succeeded ? 8 : MAX_DOCUMENTS;
     for (const url of [...new Set(candidates)].filter(item => item !== loadedBrokerKid?.source.url
       && !(loadedBrokerKid && isin === APOLLO_ELTIF_ISIN && item === APOLLO_ELTIF_KID_ARCHIVE)
       && (providerAllowed.has(item) || allowedDocumentUrl(item, curated, issuerHost, cik)
@@ -1521,8 +1591,7 @@ export class PrimaryRiskResearch {
         && item.endsWith('/R_20200819_3.pdf') && !forceRefresh
         && this.cache.has(TREASURY_OFFERING_2020)
         && this.now() - this.cache.get(TREASURY_OFFERING_2020)!.fetchedAt < DAY))
-      .slice(0, position.isin.trim().toUpperCase() === 'US84615Q1031' ? 1
-        : position.type === 'Bond' && position.isin.trim().toUpperCase() === TREASURY_BOND_ISIN ? 5 : providerDirectory?.method === 'vanguard' && providerDirectory.succeeded ? 8 : MAX_DOCUMENTS)) {
+      .slice(0, documentLimit + availableAuctions.filter(source => !curated.has(source.url)).length)) {
       const stored = this.cache.get(url);
       if (!forceRefresh && stored && this.now() - (stored.freshnessCheckedAt ?? stored.fetchedAt) < DAY && (stored.freshnessCheckedAt ?? stored.fetchedAt) <= this.now() &&
         (position.type !== 'Stock' || stored.excerptVersion === stockExcerptVersion(position.isin.trim().toUpperCase())) &&
@@ -1537,6 +1606,7 @@ export class PrimaryRiskResearch {
         }
       try {
         const annualRheinmetall = position.isin.trim().toUpperCase() === 'DE0007030009' && url === RHEINMETALL_ANNUAL_2025;
+        const auctionDate = position.type === 'Bond' ? treasuryAuctionDate(url) : null;
         const documentTimeout = annualRheinmetall ? 30000 : 12000;
         const maxDocumentBytes = annualRheinmetall ? 40_000_000 : MAX_BYTES;
         const spaceX = position.isin.trim().toUpperCase() === 'US84615Q1031';
@@ -1544,12 +1614,13 @@ export class PrimaryRiskResearch {
         if (spaceX) onSpaceXStep?.('download');
         if (spaceX) logSpaceX('document-request-start', { source: safeSource(url) });
         const response = await this.requestFetch(url, { headers: { 'User-Agent': 'FinPal Desktop/1.0 (portfolio research)' },
+          ...(auctionDate ? { redirect: 'error' as const } : {}),
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(spaceX ? 8000 : documentTimeout)]) : AbortSignal.timeout(spaceX ? 8000 : documentTimeout) });
         if (spaceX) logSpaceX('document-response', { source: safeSource(url), elapsedMs: Date.now() - requestStartedAt,
           status: response.status, contentLength: response.headers.get('content-length') ?? null,
           contentType: response.headers.get('content-type')?.split(';')[0] ?? null });
         const finalUrl = response.url || url;
-        if (!response.ok || !((providerAllowed.has(url) && finalUrl === url) || allowedDocumentUrl(finalUrl, curated, issuerHost, cik)
+        if (!response.ok || (auctionDate && finalUrl !== url) || !((providerAllowed.has(url) && finalUrl === url) || allowedDocumentUrl(finalUrl, curated, issuerHost, cik)
           || (position.type !== 'Stock' && officialProductHost(new URL(finalUrl).hostname))
           || (position.isin.trim().toUpperCase() === APOLLO_ELTIF_ISIN && apolloEltifDocumentUrl(finalUrl)))) throw new Error('Document unavailable');
         const length = Number(response.headers.get('content-length'));
@@ -1602,8 +1673,10 @@ export class PrimaryRiskResearch {
         const umbrellaDocument = !!directoryEntry && /\/(?:prospectus|annual-report)\//.test(new URL(url).pathname)
           && normalize(issuerName).length >= 8 && fundName.length >= 12
           && normalize(plain).includes(normalize(issuerName)) && normalize(plain).includes(fundName);
-        if (position.type !== 'Stock' && !treasuryGeneral && !apolloCompanion && !umbrellaDocument && !vanguardUmbrella && !plain.toUpperCase().includes(position.isin.trim().toUpperCase())
-          && !(position.type === 'Bond' && plain.includes(position.isin.trim().slice(2, -1)))) throw new Error('Instrument identity not confirmed');
+        const cusip = auctionDate && /^US[A-Z0-9]{9}\d$/.test(isin) ? new RegExp(`\\b${isin.slice(2, -1)}\\b`, 'i') : null;
+        if (auctionDate && !cusip?.test(plain)) throw new Error('Treasury auction CUSIP not confirmed');
+        if (position.type !== 'Stock' && !treasuryGeneral && !apolloCompanion && !umbrellaDocument && !vanguardUmbrella && !plain.toUpperCase().includes(isin)
+          && !(position.type === 'Bond' && plain.toUpperCase().includes(isin.slice(2, -1)))) throw new Error('Instrument identity not confirmed');
         if (position.isin.trim().toUpperCase() === 'DE0008430026' && !/Munich Re|Münchener Rückversicherungs/i.test(plain))
           throw new Error('Issuer identity not confirmed');
         if (position.isin.trim().toUpperCase() === 'DE0008232125' && !/Lufthansa Group|Deutsche Lufthansa AG/i.test(plain))
@@ -1628,8 +1701,8 @@ export class PrimaryRiskResearch {
         }
         if (spaceX) logSpaceX('risk-excerpt-complete', { excerptChars: excerpt.length });
         if (!excerpt) throw new Error('No risk evidence');
-        if (position.type !== 'Stock' && !treasuryGeneral && !apolloCompanion && !excerpt.toUpperCase().includes(position.isin.trim().toUpperCase())
-          && !(position.type === 'Bond' && excerpt.includes(position.isin.trim().slice(2, -1))))
+        if (position.type !== 'Stock' && !treasuryGeneral && !apolloCompanion && !excerpt.toUpperCase().includes(isin)
+          && !(position.type === 'Bond' && excerpt.toUpperCase().includes(isin.slice(2, -1))))
           throw new Error('Instrument identity absent from risk excerpt');
         const filing = filingDetails.get(url);
         const exhibitPeriodText = filing?.title.startsWith('SEC 6-K – ')
@@ -1639,14 +1712,14 @@ export class PrimaryRiskResearch {
         const period = providerFiling?.period ?? (providerAllowed.has(url) ? stored?.period : undefined) ?? filing?.period
           ?? (Number.isFinite(exhibitPeriod) && exhibitPeriod <= this.now() ? new Date(exhibitPeriod).toISOString().slice(0, 10) : null)
           ?? KNOWN_STOCK_REPORT_PERIOD(position.isin.trim().toUpperCase(), url)
-          ?? (position.isin.trim().toUpperCase() === TREASURY_BOND_ISIN && treasuryAuctionUrl(url)
-            ? url.includes('/R_20200819_3.pdf') ? '2020-08-19' : '2020-10-15' : null)
+          ?? auctionDate
           ?? (position.type === 'Stock' ? null : productDocumentPeriod(plain, this.now()));
         const apolloTitle = position.isin.trim().toUpperCase() === APOLLO_ELTIF_ISIN && url === APOLLO_ELTIF_KID_ARCHIVE
           ? 'Apollo Global Private Markets ELTIF A2 UNH – PRIIPs-KID 09.09.2025 (Archivkopie)'
           : position.isin.trim().toUpperCase() === APOLLO_ELTIF_ISIN && url === APOLLO_ELTIF_PAGE
             ? 'Apollo: Apollo Global Private Markets ELTIF – Produkt- und Risikohinweise' : '';
         const documentTitle = providerFiling?.source.title || (providerAllowed.has(url) ? stored?.source.title : undefined) || filingDetails.get(url)?.title || apolloTitle
+          || treasuryDirectory.find(source => source.url === url)?.title
           || (position.isin.trim().toUpperCase() === TREASURY_BOND_ISIN && treasuryGeneralUrl(url)
             ? url.includes('/research-center/') ? 'TreasuryDirect: Staatsanleihen als direkte US-Verpflichtungen'
               : url.includes('/selling-marketable-securities/') ? 'TreasuryDirect: Verkauf vor Fälligkeit'
@@ -1684,13 +1757,12 @@ export class PrimaryRiskResearch {
       && documents.some(document => treasuryAuctionUrl(document.source.url))) {
       for (let index = gaps.length - 1; index >= 0; index--) {
         const failedUrl = gaps[index].replace(/^Primärdokument konnte nicht aktuell geladen werden: /, '');
-        if (treasuryAuctionUrl(failedUrl)) gaps.splice(index, 1);
+        if (curated.has(failedUrl) && treasuryAuctionUrl(failedUrl)) gaps.splice(index, 1);
       }
     }
     if (!cik && documents.length && !documents.some(document => document.period &&
       this.now() - Date.parse(document.period) < 400 * DAY)
-      && !(position.type === 'Bond' && position.isin.trim().toUpperCase() === TREASURY_BOND_ISIN
-        && documents.some(document => treasuryAuctionUrl(document.source.url))))
+      && !(position.type === 'Bond' && documents.some(document => treasuryAuctionUrl(document.source.url))))
       gaps.push('Kein datiertes aktuelles Primärdokument zur exakten Instrumentkennung gefunden.');
     if (!documents.length) gaps.push('Kein lesbares aktuelles Primärdokument für die Risikoprüfung verfügbar.');
     if (brokerKid && providerDirectory && this.freshnessChecks.get(isin) === providerDirectory) {

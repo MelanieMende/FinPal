@@ -604,7 +604,7 @@ it('reuses deterministic held-asset discovery and runs one cached sourced search
   expect(mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string)).filter(body => body.tools)).toHaveLength(1);
 });
 
-it('keeps direct property equity in the allocation without researching or recommending a property trade', async () => {
+it('excludes direct property from research, recommendations and allocation', async () => {
   const property = { ...request.positions[0], id: 36, name: 'Testimmobilie', type: 'RealEstate' as const };
   const input = { ...request, positions: [...request.positions, property], profile: { ...request.profile, buyBudget: 0 } };
   const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => JSON.parse(options?.body as string).tools
@@ -613,10 +613,9 @@ it('keeps direct property equity in the allocation without researching or recomm
   const service = new PortfolioAnalysisService(dir, mockedFetch, undefined, forecast);
   service.saveKey('sk-testOnlyNotARealKey');
   const result = await service.analyze(input);
-  expect(result.recommendations.find(rec => rec.assetId === property.id)).toMatchObject({
-    action: 'Prüfen', executionBlocker: 'independent', plannedAmountEUR: null,
-  });
-  expect(result.allocationPlan?.positions.find(position => position.assetId === property.id)?.currentValueEUR).toBe(property.price! * property.shares);
+  expect(result.recommendations.some(rec => rec.assetId === property.id)).toBe(false);
+  expect(result.allocationPlan?.positions.map(position => position.assetId)).not.toContain(property.id);
+  expect(result.fundamentalRisks?.map(risk => risk.key)).not.toContain(String(property.id));
   expect(forecast.mock.calls.map(([position]) => position.id)).not.toContain(property.id);
   const bodies = mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string));
   expect(JSON.parse(bodies.find(body => body.tools).input[0].content).securities.map((item: { id: number }) => item.id)).not.toContain(property.id);

@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { AnalysisPosition } from './portfolioAnalysis';
-import { PrimaryRiskAssessmentCache, riskAssessmentSchema, riskEvidenceCandidates, riskEvidenceFailureReason, riskFingerprint, riskForModel, validateRiskAssessment,
-  type PrimaryRiskRecord } from './primaryRiskAssessment';
+import { PrimaryRiskAssessmentCache, riskAssessmentSchema, riskEvidenceCandidates, riskEvidenceFailureReason, riskFingerprint, riskForModel, riskReviewInput, validateRiskAssessment,
+  type PrimaryRiskRecord, type RiskCheck } from './primaryRiskAssessment';
 import { riskChecksFor, riskChecksForPosition, riskMetricsForPosition } from './assetRiskPolicy';
 import { riskExcerpt, type RiskDocumentSet } from './primaryRiskResearch';
 
@@ -28,6 +28,65 @@ const assessment = {
     { name: 'debt-maturities', value: 1, unit: 'USD billion', period: '2026', documentIndex: 0, quote: 'Debt obligations due in 2026 were $1 billion.' },
   ],
 };
+
+it('distinguishes evidenced Treasury currency exposure from reviewed residual uncertainty using identified sources', () => {
+  const holding = { ...position, type: 'Bond', isin: 'US912810SQ22',
+    bondHolding: { currency: 'USD', source: 'user-confirmed' } } as AnalysisPosition;
+  const source = (pathname: string, excerpt: string) => ({ ...document, identity: holding.isin, excerpt,
+    source: { title: 'TreasuryDirect', url: `https://www.treasurydirect.gov${pathname}` } });
+  const auction = source('/instit/annceresult/press/preanre/2020/A_20201015_1.pdf',
+    'CUSIP Number 912810SQ2. Interest Rate 1-1/8%. Accrued Interest from 08/15/2020 to 11/02/2020 $2.41508 Per $1,000. '
+    + 'Governed by the Terms and Conditions set forth in The Uniform Offering Circular for Treasury Bills, Notes, and Bonds (31 CFR Part 356, as amended).');
+  const creditQuote = 'All these securities are backed by the full faith and credit of the United States government.';
+  const reports = { ...set, documents: [
+    auction,
+    source('/research-center/history-of-marketable-securities/',
+      'Treasury marketable securities are direct obligations of the U.S. government that can be bought and sold in the secondary market.'),
+    source('/marketable-securities/',
+      creditQuote),
+    source('/marketable-securities/selling-marketable-securities/',
+      'To sell a Treasury marketable security, you must work through a bank, broker, or dealer.'),
+  ] };
+  const response = { checks: [
+    { flag: 'identity', finding: 'no-risk', reason: 'Identified.', documentIndex: 0, quote: 'CUSIP Number 912810SQ2' },
+    { flag: 'credit', finding: 'risk', reason: 'Sovereign credit risk.', documentIndex: 2, quote: creditQuote },
+    { flag: 'terms', finding: 'no-risk', reason: 'Coupon verified.', documentIndex: 0, quote: 'Interest Rate 1-1/8%' },
+    ...(['seniority', 'liquidity', 'currency', 'regulatory'] as const).map<RiskCheck>(flag =>
+      ({ flag, finding: 'unknown', reason: 'Open.', documentIndex: null, quote: '' })),
+  ] };
+  const record = validateRiskAssessment(holding, reports, response);
+  expect(record.checks.find(check => check.flag === 'currency')).toMatchObject({
+    finding: 'risk', documentIndex: 0, quote: expect.stringContaining('$2.41508'), reason: expect.stringContaining('USD/EUR'),
+  });
+  for (const flag of ['seniority', 'liquidity', 'regulatory'])
+    expect(record.checks.find(check => check.flag === flag)).toMatchObject({ finding: 'unknown', reviewedResidual: true });
+  expect(riskForModel(record)).toMatchObject({ decisionReadiness: 'reviewed-uncertainty', materialRisks: ['credit', 'currency'] });
+  expect(validateRiskAssessment({ ...holding, bondHolding: undefined }, reports, response).checks
+    .find(check => check.flag === 'currency')?.finding).toBe('unknown');
+  const unrelated = { ...reports, documents: [{ ...auction, excerpt: auction.excerpt.replace('912810SQ2', '912810TE8') }, ...reports.documents.slice(1)] };
+  expect(validateRiskAssessment(holding, unrelated, response).checks.some(check => check.reviewedResidual)).toBe(false);
+  expect(validateRiskAssessment(holding, reports, { ...response, decisionBlocker: { flag: 'liquidity',
+    reason: 'Eine separate brokerspezifische Handelssperre muss vor der Entscheidung geklärt werden.' } }).decisionBlocker)
+    .toMatchObject({ flag: 'liquidity' });
+});
+
+it('uses the mapped SEC issuer and its reported quarterly loss despite a different issuer name and adjusted comparison', () => {
+  const holding = { ...position, name: 'JinkoSolar Holding Co Ltd DR', isin: 'US47759T1007', symbol: 'JKS' };
+  const source = { title: 'SEC 6-K', url: 'https://www.sec.gov/Archives/edgar/data/1481513/000110465926120431/tm2628624d1_ex99-1.htm' };
+  const excerpt = 'Third Quarter 2026 Operational and Financial Highlights\n'
+    + 'Adjusted net loss attributable to Jinko Holdings Limited&rsquo;s ordinary shareholders was RMB7.9 million in the third quarter of 2026.\n'
+    + 'Net\n loss attributable to Jinko Holdings Limited&rsquo;s ordinary shareholders was RMB170.0 million (US$25.4\n million), compared with a prior loss.';
+  const reports = { ...set, documents: [{ ...document, source, excerpt, period: '2026-09-30' }] };
+  const response = { checks: [{ flag: 'loss-making', finding: 'unknown', reason: 'Issuer name differs.' }],
+    decisionBlocker: { flag: 'loss-making', reason: 'Issuer name differs.' } };
+  expect(riskReviewInput(holding, reports).documents[0].secIssuerCik).toBe('0001481513');
+  const result = validateRiskAssessment(holding, reports, response);
+  expect(result.checks).toContainEqual(expect.objectContaining({ flag: 'loss-making', finding: 'risk' }));
+  expect(result.metrics).toContainEqual(expect.objectContaining({ name: 'net-income', value: -170 }));
+  expect(result.decisionBlocker).toBeUndefined();
+  expect(riskReviewInput(position, reports).documents[0].secIssuerCik).toBeUndefined();
+  expect(validateRiskAssessment(position, reports, response).decisionBlocker).toBeDefined();
+});
 
 it('validates narrative loss signs and reads dated principal repayments from the report', () => {
   const net = 'Net loss attributable to Jinko Holdings Limited&rsquo;s ordinary shareholders was RMB170.0 million.';
@@ -54,6 +113,7 @@ it.each([
   'Our management believes that our cash position as of December 31, 2025, the cash expected to be generated from our operations, and funds available from borrowings under our credit facilities will be sufficient to meet our working capital and capital expenditure requirements for at least the next 12 months from the date of this annual report.',
   'The Company generates significant cash from operations and expects available cash and cash equivalents, future operating cash flows and its ability to issue debt to be sufficient to finance its foreseeable operating needs and other cash requirements in both the short-term and long-term.',
   'We expect existing cash, cash flow from operations and our $11.7 billion of committed credit facilities will be adequate to meet our operating, investing, and financing activities for the foreseeable future.',
+  'We believe that cash from operations, our revolving credit facilities, short-term borrowings and long-term debt financing will continue to provide sufficient liquidity for our working capital needs.',
 ])('marks a dated liquidity outlook as reviewed uncertainty without claiming going concern (%s)', outlook => {
   const reports = { ...set, documents: [{ ...document, excerpt: excerpt.replace('Management concluded there is no substantial doubt about going concern.', outlook) }] };
   const input = { ...assessment, checks: assessment.checks.filter(check => check.flag !== 'going-concern') };
@@ -327,6 +387,17 @@ it('reads parenthesized losses as negative figures in filing evidence', () => {
   expect(validateRiskAssessment(arbor, filing, { ...response, metrics: [{ ...response.metrics[0], value: 420586 }] }).metrics).toEqual([]);
 });
 
+it('recognizes a filing’s conditional regulatory exposure without relying on the wording of the assessment', () => {
+  const quote = 'Regulatory risks include possible delays in getting regulatory approval for transactions, increased fees for filings, and more complex reporting requirements';
+  const filing = { ...set, documents: [{ ...document, period: '2026-04-30', excerpt: quote }] };
+  const input = { checks: [{ flag: 'regulatory', finding: 'unknown', reason: 'Das Unternehmen nennt mögliche Genehmigungsverzögerungen. Die Auszüge belegen jedoch weder einen bereits eingetretenen regulatorischen Schaden noch einen Ausschluss der Exposition.' }] };
+  const result = validateRiskAssessment(position, filing, input);
+  expect(result.checks.find(check => check.flag === 'regulatory')).toMatchObject({
+    finding: 'unknown', reviewedResidual: true, documentIndex: 0, quote,
+  });
+  expect(riskForModel(result).materialRisks).not.toContain('regulatory');
+});
+
 it('distinguishes an unavailable margin, dated losses and trade payable maturities for any qualifying stock', () => {
   const stock = { ...position, id: 91, name: 'Example Explorer', isin: 'CA0000000001' };
   const financials = `For the three and six months ended April 30, 2026 and 2025
@@ -538,6 +609,23 @@ it('accepts French PRIIPs evidence for the exact Apollo ELTIF share class', () =
   expect(result.rationale).toContain('Währungsrisiko: geprüfte Restunsicherheit');
   expect(result.rationale).toContain('Die EUR-Anteilsklasse A2 UNH ist nicht währungsgesichert.');
   expect(result.rationale).toContain('der Umfang möglicher Absicherungen auf Teilfondsebene sind offen.');
+  const withCurrencyRisk: PrimaryRiskRecord = {
+    ...germanReview,
+    decisionBlocker: undefined,
+    checks: germanReview.checks.map(check => check.flag === 'currency'
+      ? { ...check, finding: 'risk' as const, documentIndex: 0, quote: 'Bitte beachten Sie das Währungsrisiko.' } : check),
+    gaps: ['valuation: Kein datierter offizieller NAV belegt.'],
+  };
+  expect(riskForModel(withCurrencyRisk)).toMatchObject({
+    materialRisks: ['currency'], decisionReadiness: 'reviewed-uncertainty',
+    rationale: expect.stringContaining('Bewertung und Stichtag: geprüfte Restunsicherheit'),
+  });
+  const restrictedRedemption = { flag: 'valuation' as const,
+    reason: 'Neben dem fehlenden offiziellen NAV ist die Rückgabe für diesen Bestand gesperrt.' };
+  expect(riskForModel({ ...withCurrencyRisk, decisionBlocker: restrictedRedemption }).decisionBlocker)
+    .toEqual(restrictedRedemption);
+  expect(riskForModel({ ...withCurrencyRisk, gaps: [...withCurrencyRisk.gaps, 'Primärdokument konnte nicht aktuell geladen werden.'] })
+    .decisionReadiness).toBeUndefined();
   const otherBlocker = { flag: 'liquidity' as const, reason: 'Es fehlt ein Nachweis zum Rückgaberecht.' };
   const incompleteGermanReview = riskForModel({
     ...germanReview, decisionBlocker: otherBlocker,

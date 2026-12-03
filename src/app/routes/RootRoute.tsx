@@ -76,7 +76,7 @@ export default function RootRoute() {
 					await setupCash();
 					
 					await dispatch(assetsReducer.loadAssets());
-					const researchAssets = store.getState().assets.map(asset => ({ id: asset.ID, name: asset.name || '',
+					const researchAssets = store.getState().assets.filter(asset => asset.type !== 'RealEstate').map(asset => ({ id: asset.ID, name: asset.name || '',
 						isin: asset.isin || '', symbol: asset.symbol || '', type: asset.type || 'Stock' }));
 					if (window.API.refreshStartupResearch && researchAssets.length) {
 						void window.API.refreshStartupResearch(researchAssets).catch(error => console.error('Online-Recherche beim Start fehlgeschlagen:', error));

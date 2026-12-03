@@ -215,7 +215,7 @@ export function deriveAcquisitionHistory(asset: Asset, transactions: Transaction
 export function buildInvestorContext(facts: InvestorFacts, assets: Asset[], transactions: Transaction[]): InvestorContext {
   const seeded = seedInvestorFacts(facts, assets);
   return { defaultCustody: facts.defaultCustody, taxResidencies: facts.taxResidencies, depotHistories: facts.depotHistories ?? {}, depotTaxContexts: facts.depotTaxContexts ?? {}, spread: { status: 'requires-current-order-quote' },
-    assets: assets.filter(isCurrentlyHeldAsset).map(asset => {
+    assets: assets.filter(asset => asset.type !== 'RealEstate' && isCurrentlyHeldAsset(asset)).map(asset => {
       const assetFacts = seeded.assets[asset.ID];
       return { ...assetFacts, assetId: asset.ID,
         resolvedTaxContext: resolveTaxContext(asset, assetFacts, facts.depotTaxContexts),

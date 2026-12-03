@@ -4,6 +4,12 @@ export function isEltif(position: Pick<AnalysisPosition, 'name' | 'isin' | 'type
   return position.type === 'Fund' && (/\bELTIF\b/i.test(position.name) || position.isin.trim().toUpperCase() === 'LU3170240538');
 }
 
+export function mentionsOnlyMissingOfficialNav(explanation: string): boolean {
+  const mentionsOfficialNav = /\bNAV\b|Nettoinventarwert|Bewertungsstichtag|Veröffentlichungszyklus/i.test(explanation);
+  const namesIndependentReason = /Illiquid|Rückgab|Rücknahm|Redemption|Kündigungs|Sperrfrist|Lock[ -]?up|Gate\b|Auszahl|Handel(?:bar|barkeit|splatz)|Ausführ(?:ung|bar)|Produkt(?:risiko|beschränkung)|Kosten|Gebühr|Spread|Steuer|Verlusttrag|Anlagehorizont|Strategie|Konzentration/i.test(explanation);
+  return mentionsOfficialNav && !namesIndependentReason;
+}
+
 export interface NavEvidence {
   isin: string;
   value: number | null;

@@ -1,5 +1,5 @@
 import type { AssetRecommendation, NewAssetRecommendation, PortfolioAnalysisRequest } from './portfolioAnalysis';
-import { isEltif } from './eltifValuation';
+import { isEltif, mentionsOnlyMissingOfficialNav } from './eltifValuation';
 import { protectedCashEUR } from './decisionProfile';
 import { validForecastOptimizationDetails } from './portfolioForecastOptimization';
 import { analysisUnitValueEUR } from './eltifProductTerms';
@@ -245,9 +245,7 @@ export function allocationMismatch(plan: PortfolioAllocation, recommendations: A
     if ('assetId' in rec && target?.valuationBasis === 'user-confirmed-indicative-nav'
       && (rec.action === 'Prüfen' || rec.executionBlocker === 'independent')) {
       const explanation = [rec.rationale, rec.risk, rec.tradeCheck?.conclusion, ...(rec.warnings ?? [])].filter(Boolean).join(' ');
-      const mentionsUnavailableOfficialNav = /\bNAV\b|Bewertungsstichtag|Veröffentlichungszyklus/i.test(explanation);
-      const namesIndependentBlocker = /Illiquid|Rückgab|Rücknahm|Redemption|Kündigungs|Sperrfrist|Lock[ -]?up|Gate\b|Auszahl|Handel(?:bar|barkeit|splatz)|Ausführ(?:ung|bar)|Produkt(?:risiko|beschränkung)|Kosten|Gebühr|Spread|Steuer|Verlusttrag|Anlagehorizont|Strategie|Konzentration/i.test(explanation);
-      if (mentionsUnavailableOfficialNav && !namesIndependentBlocker) {
+      if (mentionsOnlyMissingOfficialNav(explanation)) {
         const expected = target.action === 'Kaufen' || target.action === 'Verkaufen'
           ? `${target.action} mit dem lokal berechneten indikativen Betrag ${target.amountEUR?.toFixed(2)} EUR und executionBlocker null`
           : 'Halten mit plannedAmountEUR null und executionBlocker null';

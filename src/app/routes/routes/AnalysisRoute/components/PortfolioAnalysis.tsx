@@ -17,6 +17,7 @@ import InvestorFactsEditor, { AssetFactsEditor } from './InvestorFactsEditor';
 import DecisionProfileEditor from './DecisionProfileEditor';
 import { parseDecisionDetails, protectedCashEUR, type DecisionForm } from '../../../../utils/decisionProfile';
 import { useInvestorFacts } from '../../../../utils/useInvestorFacts';
+import { isCurrentlyHeldAsset, realEstateEquityEUR } from '../../../../utils/heldAssets';
 import { buildInvestorContext } from '../../../../utils/investorFacts';
 import { allocationCandidateKey } from '../../../../utils/portfolioAllocation';
 import type { FundamentalRiskAssessment } from '../../../../utils/robustForecastModel';
@@ -139,6 +140,7 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
   const validity = checkWithinWindow ? `${status?.freshnessCheckSucceeded === false ? 'nächster automatischer Versuch' : 'erneute Prüfung'} bei App-Start oder Analyse nach ${Math.floor(remainingMinutes / 60)} Std. ${String(remainingMinutes % 60).padStart(2, '0')} Min.` : 'erneute Prüfung bei App-Start oder Analyse fällig';
   const newReportAwaitingReview = risk.primaryDocumentsChanged === true;
   const reportVersionAvailable = status?.newerReportAvailable === true;
+  const treasuryAuctions = status?.freshnessMethod === 'treasury-auctions';
   const publicationCheckUnverified = primaryFreshnessNeedsCheck(status, risk, now);
   const noPeriodicReports = status?.freshnessCoverage === 'sec-no-periodic-reports' && status.freshnessCheckSucceeded === true && checkWithinWindow;
   const prospectusIncomplete = status?.freshnessCoverage === 'sec-prospectus-incomplete' && status.freshnessCheckSucceeded === true && checkWithinWindow;
@@ -150,12 +152,12 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
       <summary aria-controls={`primary-documents-details-${risk.key}`} className={`flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${current && !newReportAwaitingReview ? 'text-emerald-300' : 'text-amber-300'}`}>
         <Icon icon={current && !newReportAwaitingReview ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />
         <span className="min-w-0 break-words">Primärberichte: {loading && forceReload ? 'wird ausgeführt'
-            : reportVersionAvailable ? status?.freshnessMethod === 'trade-republic-kid' ? 'geändertes Basisinformationsblatt · neu laden' : status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
+            : reportVersionAvailable ? treasuryAuctions ? 'Auktionsunterlagen verfügbar · neu laden' : status?.freshnessMethod === 'trade-republic-kid' ? 'geändertes Basisinformationsblatt · neu laden' : status?.freshnessMethod === 'financialfilings' ? 'möglicherweise neuere Berichte gefunden' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'neue oder geänderte Unterlagen · neu laden' : 'neuer Bericht verfügbar · neu laden'
               : newReportAwaitingReview ? 'Berichte geladen · Risikoprüfung ausstehend'
                 : noPeriodicReports || prospectusIncomplete ? 'SEC-Verzeichnis geprüft · Prospektaktualität offen'
                 : periodComparisonIncomplete ? 'Periodenabgleich durchgeführt · Abdeckung offen'
                 : publicationCheckUnverified ? 'Aktualität prüfen'
-                  : current ? status?.freshnessMethod === 'trade-republic-kid' ? 'Basisinformationsblatt bei Trade Republic abgeglichen' : 'geladen · aktuell' : documents.length ? 'geladen · Aktualität offen' : 'keine Berichte geladen'}</span>
+                  : current ? treasuryAuctions ? 'Auktionsverzeichnis abgeglichen' : status?.freshnessMethod === 'trade-republic-kid' ? 'Basisinformationsblatt bei Trade Republic abgeglichen' : 'geladen · aktuell' : documents.length ? 'geladen · Aktualität offen' : 'keine Berichte geladen'}</span>
         <Icon icon="chevron-right" size={12} aria-hidden="true" className="ml-auto shrink-0 text-gray-500 transition-transform group-open:rotate-90" />
       </summary>
     </details>
@@ -163,22 +165,22 @@ export function PrimaryDocumentsIndicator({ risk, now, status, openSource, onRel
     <Button small icon="refresh" loading={checking} disabled={disabled || loading || checking || status?.freshnessSupported === false || !documents.length} aria-label="Aktualität der Primärberichte prüfen" onClick={onCheck}>
       Aktualität prüfen
     </Button>
-    <Button className="shrink-0" small icon={loading ? undefined : 'refresh'} disabled={disabled || loading} aria-label="Primärberichte neu laden" onClick={onReload}>
-      {loading ? <><Spinner size={14} /> Berichte werden geladen</> : 'Berichte neu laden'}
+    <Button className="max-w-full" small icon={loading ? <Spinner size={14} aria-hidden="true" /> : 'refresh'} disabled={disabled || loading} aria-label="Primärberichte neu laden" onClick={onReload}>
+      {loading ? 'Berichte werden geladen' : 'Berichte neu laden'}
     </Button>
     </div>
     </div>
       <div id={`primary-documents-details-${risk.key}`} hidden={!expanded} className="mt-2 min-w-0 space-y-2 border-t border-white/10 pt-2">
         {status?.freshnessMethod === 'trade-republic-kid' && <p className="m-0 text-xs text-gray-400">Der Abgleich bei Trade Republic umfasst das Basisinformationsblatt. Die Aktualität von Prospekt und Jahresbericht bleibt offen.</p>}
-        {(status?.freshnessMethod === 'financialfilings' || status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') && <div className="space-y-1 text-xs text-amber-200">
-          <p className="m-0">{status.freshnessMethod === 'ishares' ? 'iShares-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : status.freshnessMethod === 'vanguard' ? 'Vanguard-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : 'Berichtsverzeichnis von FinancialFilings abgefragt.'}</p>
-          {status.freshnessCoverage === 'period-comparison-incomplete' && <p className="m-0">Verglichen wurden Berichte mit neuerem Periodenende. Änderungen innerhalb derselben Periode und die Vollständigkeit der Anbieterabdeckung bleiben offen.</p>}
-          {status.discoveredReports?.map(source => <p className="m-0 break-all" key={source.url}><a href={source.url} onClick={event => openSource(event, source.url)} target="_blank" rel="noopener noreferrer" className="text-indigo-300 underline">{source.title}</a></p>)}
+        {(treasuryAuctions || status?.freshnessMethod === 'financialfilings' || status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') && <div className={treasuryAuctions ? 'space-y-1 text-xs text-gray-400' : 'space-y-1 text-xs text-amber-200'}>
+          <p className="m-0">{treasuryAuctions ? 'Der Abgleich umfasst die im offiziellen Verzeichnis geführte Ankündigung und das Ergebnis der jüngsten Auktion für diese Anleihe.' : status?.freshnessMethod === 'ishares' ? 'iShares-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : status?.freshnessMethod === 'vanguard' ? 'Vanguard-Dokumentenverzeichnis und geladene PDFs abgeglichen.' : 'Berichtsverzeichnis von FinancialFilings abgefragt.'}</p>
+          {status?.freshnessCoverage === 'period-comparison-incomplete' && <p className="m-0">Verglichen wurden Berichte mit neuerem Periodenende. Änderungen innerhalb derselben Periode und die Vollständigkeit der Anbieterabdeckung bleiben offen.</p>}
+          {status?.discoveredReports?.map(source => <p className="m-0 break-all" key={source.url}><a href={source.url} onClick={event => openSource(event, source.url)} target="_blank" rel="noopener noreferrer" className="text-indigo-300 underline">{source.title}</a></p>)}
         </div>}
         {newReportAwaitingReview
           ? <p className="m-0 text-xs text-amber-200">Berichte wurden neu geladen. Die inhaltliche Risikoprüfung steht noch aus; bitte „Risiken neu prüfen“ wählen.</p>
           : reportVersionAvailable
-            ? <p className="m-0 text-xs text-amber-200">{status?.freshnessMethod === 'trade-republic-kid' ? 'Trade Republic liefert ein abweichendes Basisinformationsblatt. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : status?.freshnessMethod === 'financialfilings' ? status.freshnessCoverage === 'period-comparison-incomplete' ? 'Der Anbieter meldet möglicherweise neuere Berichte. „Berichte neu laden“ prüft Emittent und Berichtsperiode im Dokument. Danach die Risiken erneut prüfen.' : 'Der Anbieter meldet möglicherweise neuere Berichte. Die Treffer müssen geprüft werden und werden noch nicht automatisch übernommen.' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'Der Anbieter führt noch nicht geladene oder geänderte Unterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : 'Ein neuer Bericht ist verfügbar. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.'}</p>
+            ? <p className="m-0 text-xs text-amber-200">{treasuryAuctions ? 'Das Verzeichnis führt noch nicht geladene Auktionsunterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : status?.freshnessMethod === 'trade-republic-kid' ? 'Trade Republic liefert ein abweichendes Basisinformationsblatt. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : status?.freshnessMethod === 'financialfilings' ? status.freshnessCoverage === 'period-comparison-incomplete' ? 'Der Anbieter meldet möglicherweise neuere Berichte. „Berichte neu laden“ prüft Emittent und Berichtsperiode im Dokument. Danach die Risiken erneut prüfen.' : 'Der Anbieter meldet möglicherweise neuere Berichte. Die Treffer müssen geprüft werden und werden noch nicht automatisch übernommen.' : (status?.freshnessMethod === 'ishares' || status?.freshnessMethod === 'vanguard') ? 'Der Anbieter führt noch nicht geladene oder geänderte Unterlagen. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.' : 'Ein neuer Bericht ist verfügbar. Bitte die Berichte neu laden und danach die Risiken erneut prüfen.'}</p>
             : prospectusIncomplete
               ? <p className="m-0 text-xs text-amber-200">Neuere SEC-Veröffentlichungen konnten dem Wertpapier nicht eindeutig zugeordnet werden. Die Aktualität der geladenen Prospekte bleibt offen.</p>
             : noPeriodicReports
@@ -566,6 +568,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const { facts: investorFacts, save: saveInvestorFacts, error: investorFactsError } = useInvestorFacts(database, assets);
   const investorContext = buildInvestorContext(investorFacts, assets, transactions);
   const positions = buildAnalysisPositions(assets);
+  const properties = assets.filter(asset => asset.type === 'RealEstate' && isCurrentlyHeldAsset(asset));
   const dispatch = useAppDispatch();
   const analysisState = useAppSelector(state => state.portfolioAnalysis);
   const { progress, startedAt, result, resultSnapshot } = analysisState;
@@ -878,7 +881,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         </div>
       </div>}
       {open && <div id="portfolio-analysis-content" className="mt-5 space-y-4">
-        <p className="text-xs text-gray-400">Analysiert werden alle {positions.length} gehaltenen Positionen, unabhängig vom aktiven Asset-Type-Filter. Zusätzlich werden passende Assets außerhalb deines Portfolios recherchiert. Empfehlungen sind eine Entscheidungshilfe und führen keine Trades aus.</p>
+        <p className="text-xs text-gray-400">Analysiert werden alle {positions.length} gehaltenen Anlagepositionen, unabhängig vom aktiven Asset-Type-Filter. Zusätzlich werden passende Assets außerhalb deines Portfolios recherchiert. Empfehlungen sind eine Entscheidungshilfe und führen keine Trades aus.</p>
         {analysisState.log && <details open className="min-w-0 rounded-lg border border-white/10 bg-slate-950/30 p-3 text-xs text-gray-300">
           <summary className="cursor-pointer font-bold text-indigo-200">{analysisState.log.status === 'running' ? 'Protokoll der laufenden Analyse' : 'Protokoll der letzten Analyse'}</summary>
           <p className="mb-2 mt-2">{analysisState.log.title} · {({ running: 'Läuft', completed: 'Abgeschlossen', failed: 'Fehlgeschlagen', interrupted: 'Unterbrochen' } as const)[analysisState.log.status]}</p>
@@ -1032,7 +1035,15 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
             </article>;
           })}
         </section>}
-        {!positions.length && <p className="text-xs text-gray-400">Es sind keine gehaltenen Assets vorhanden.</p>}
+        {properties.map(property => {
+          const equity = realEstateEquityEUR(property);
+          return <article key={property.ID} aria-label={property.name}
+            className="min-w-0 rounded-lg border border-white/10 p-4">
+            <p className="m-0 break-words text-sm font-bold text-white">{property.name}</p>
+            <p className="mt-2 mb-0 text-xs text-gray-400">Außerhalb der Portfolio-Analyse · Eigenkapital laut Vermögensübersicht: {equity === null ? 'unbekannt' : euros(equity)}</p>
+          </article>;
+        })}
+        {!positions.length && <p className="text-xs text-gray-400">Es sind keine gehaltenen Positionen für die Portfolio-Analyse vorhanden.</p>}
         {result && <section aria-label="Analyseergebnis" className="space-y-3 border-t border-white/10 pt-4">
           <p className="text-xs text-gray-400">{progress ? 'Bisherige Analyse' : 'Analyse'} vom {formatSyncTime(result.generatedAt)} · {result.model} · Kursstand: {formatSyncTime(result.priceUpdatedAt) ?? 'unbekannt'}</p>
           {result.mode === 'local' && <div className="rounded border border-sky-400/20 bg-sky-500/5 p-3 text-sm text-sky-200" role="status">

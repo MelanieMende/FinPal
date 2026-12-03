@@ -49,6 +49,14 @@ async function checkInChromium(html, output) {
                 errors.push('Primärbericht-Buttons stehen nicht unter dem Statustext');
             }
           }
+          const loadingReports = root.querySelector('[data-testid="loading-primary-documents"]');
+          if (loadingReports) {
+            const reload = loadingReports.querySelector('button[aria-label="Primärberichte neu laden"]');
+            const spinner = reload?.querySelector('.bp5-spinner');
+            const label = reload?.querySelector('.bp5-button-text');
+            if (!spinner || !label || spinner.getBoundingClientRect().right > label.getBoundingClientRect().left + 1)
+              errors.push('Ladesymbol und Beschriftung der Primärberichte stehen nicht nebeneinander');
+          }
           for (const risk of root.querySelectorAll('section[aria-label="Unternehmens- und Produktrisiken"]')) {
             const action = risk.querySelector(':scope > div:last-child > button');
             if (!action) { errors.push('Risikoprüfung-Button fehlt am unteren Rand'); continue; }
@@ -290,9 +298,11 @@ async function buildAndCheck() {
           <AssetResearchIndicator status={{ assetId: 1, fetchedAt: new Date(loaded).toISOString(), expiresAt: new Date(loaded + 86400000).toISOString() }} now={Date.now()} />
           <AssetResearchIndicator status={{ assetId: 2, fetchedAt: null, expiresAt: null }} now={Date.now()} />
         </section>
-        <PrimaryDocumentsIndicator risk={{ key: '1', status: 'unknown', materialRisks: [], rationale: '', sources: [] }} now={Date.now()}
-          status={{ assetId: 1, loadedAt: new Date().toISOString(), needsRefresh: true, sources: [{ title: 'Bericht', url: 'https://example.com/report.pdf' }], freshnessSupported: true, publicationCheckVerified: false }}
-          openSource={() => {}} onReload={() => {}} onCheck={() => {}} onManualCheck={() => {}} disabled={false} checking={false} loading={false} forceReload={false} />
+        <div data-testid="loading-primary-documents">
+          <PrimaryDocumentsIndicator risk={{ key: '1', status: 'unknown', materialRisks: [], rationale: '', sources: [] }} now={Date.now()}
+            status={{ assetId: 1, loadedAt: new Date().toISOString(), needsRefresh: true, sources: [{ title: 'Bericht', url: 'https://example.com/report.pdf' }], freshnessSupported: true, publicationCheckVerified: false }}
+            openSource={() => {}} onReload={() => {}} onCheck={() => {}} disabled={false} checking={false} loading={true} forceReload={true} />
+        </div>
       </div></Provider>);
     }
     export function renderSettings(provider) {

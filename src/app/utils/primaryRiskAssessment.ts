@@ -3,9 +3,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { AnalysisPosition, AnalysisSource } from './portfolioAnalysis';
 import { eltifProductTerms } from './eltifProductTerms';
+import { mentionsOnlyMissingOfficialNav } from './eltifValuation';
 import type { FundamentalRiskAssessment } from './robustForecastModel';
-import type { RiskDocument, RiskDocumentSet } from './primaryRiskResearch';
-import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, managementLiquidityOutlook, operatingLiquidityOutlook, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
+import { SEC_CIK_BY_ISIN, treasuryAuctionUrl, treasuryGeneralUrl, type RiskDocument, type RiskDocumentSet } from './primaryRiskResearch';
+import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, managementLiquidityOutlook, operatingLiquidityOutlook, workingCapitalLiquidityOutlook, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
 import { bitcoinMiCarSource, bitcoinMiningPoolSource, germanPrivateCryptoTaxSources, isBitcoinResearchPosition } from './portfolioResearch';
 import { currentBitcoinProductDocumentsReview, type InvestorContext } from './investorFacts';
 
@@ -31,13 +32,19 @@ export function addRiskReviewContext(position: AnalysisPosition, set: RiskDocume
   };
 }
 
+function mappedSecIssuerCik(position: AnalysisPosition, document: RiskDocument): string | undefined {
+  const cik = position.type === 'Stock' ? SEC_CIK_BY_ISIN[position.isin.trim().toUpperCase()] : undefined;
+  const match = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d{1,10})\/\d{18}\//i.exec(document.source.url);
+  return cik && match?.[1].padStart(10, '0') === cik ? cik : undefined;
+}
+
 export function riskReviewInput(position: AnalysisPosition, set: RiskDocumentSet) {
   return { security: { name: position.name, isin: position.isin, symbol: position.symbol, type: position.type,
     ...(position.type === 'Crypto' && set.reviewContext ? { reviewContext: set.reviewContext } : {}),
     ...(position.type === 'Bond' ? { investorBaseCurrency: 'EUR',
       ...(position.bondHolding?.source === 'user-confirmed' ? { confirmedNominalCurrency: position.bondHolding.currency } : {}) } : {}) },
     documents: set.documents.map((document, documentIndex) => ({ documentIndex, source: document.source,
-      period: document.period, excerpt: document.excerpt })) };
+      secIssuerCik: mappedSecIssuerCik(position, document), period: document.period, excerpt: document.excerpt })) };
 }
 
 /** Locate possible evidence for a follow-up; the model still judges its meaning. */
@@ -227,11 +234,45 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
   let metrics = record.metrics;
   let gaps = record.gaps;
   let notes = record.documentNotes ?? [];
+  let decisionBlocker = record.decisionBlocker;
+  const openLoss = checks.find(check => check.flag === 'loss-making' && check.finding === 'unknown');
+  if (openLoss) {
+    for (const { doc, index } of latest) {
+      const cik = mappedSecIssuerCik(position, doc);
+      if (!cik) continue;
+      const quarterEndMonth: Record<string, string> = { first: '03', second: '06', third: '09', fourth: '12' };
+      const match = /\b(?:adjusted\s+)?net\s+loss attributable\s+to\s+[^\[\]<>]{1,140}?\s+shareholders\s+was\s+([A-Z]{3})\s*([\d,]+(?:\.\d+)?)\s+(million|billion)(?:\s*\([^()]{1,80}\))?(?:\s+in\s+(?:the\s+)?(first|second|third|fourth)\s+quarter\s+of\s+(\d{4})|(?=,\s+compared\s+with))/gi;
+      const reported = doc.excerpt.split(/\n\s*\[…\]\s*\n/).flatMap(fragment =>
+        [...fragment.matchAll(match)].filter(entry => {
+          if (/^adjusted\b/i.test(entry[0])) return false;
+          const heading = /\b(first|second|third|fourth)\s+quarter\s+(\d{4})\s+(?:operational and )?financial highlights\b/i
+            .exec(fragment.slice(0, entry.index));
+          const quarter = entry[4] ?? heading?.[1];
+          const year = entry[5] ?? heading?.[2];
+          return !!quarter && latestPeriod?.startsWith(`${year}-${quarterEndMonth[quarter.toLowerCase()]}-`);
+        }))[0];
+      if (!reported || !validQuote(reported[0], doc)) continue;
+      const value = Number(reported[2].replace(/,/g, ''));
+      if (!Number.isFinite(value) || value <= 0) continue;
+      const reason = `Der über die ISIN zugeordnete SEC-Emittent (CIK ${cik}) weist für das Quartal bis ${latestPeriod} einen Nettoverlust der Aktionäre von ${value.toLocaleString('de-DE')} ${reported[3].toLowerCase() === 'million' ? 'Mio.' : 'Mrd.'} ${reported[1]} aus. Bereinigte Vergleichswerte sind separat zu beurteilen.`;
+      checks = checks.map(check => check === openLoss
+        ? { ...check, finding: 'risk', documentIndex: index, quote: reported[0], reason } : check);
+      gaps = gaps.filter(gap => !gap.startsWith('loss-making:'));
+      if (!metrics.some(metric => metric.name === 'net-income' && metric.documentIndex === index)) {
+        metrics = [...metrics, { name: 'net-income', value: -value, unit: `${reported[1]} ${reported[3].toLowerCase()}`,
+          period: `Quartal bis ${latestPeriod}`, documentIndex: index, quote: reported[0] }];
+        gaps = gaps.filter(gap => !gap.startsWith('net-income:'));
+      }
+      if (decisionBlocker?.flag === 'loss-making') decisionBlocker = undefined;
+      break;
+    }
+  }
   const continuity = checks.find(check => check.flag === 'going-concern' && check.finding === 'unknown');
   if (continuity && record.decisionBlocker?.flag !== 'going-concern'
     && !documents.some(doc => riskEvidenceTerms['going-concern'].test(doc.excerpt))) {
     const outlooks = datedEvidence.flatMap(({ doc, index, date }) => {
-      const quote = (managementLiquidityOutlook.exec(doc.excerpt) ?? operatingLiquidityOutlook.exec(doc.excerpt))?.[0];
+      const quote = (managementLiquidityOutlook.exec(doc.excerpt) ?? operatingLiquidityOutlook.exec(doc.excerpt)
+        ?? workingCapitalLiquidityOutlook.exec(doc.excerpt))?.[0];
       return validQuote(quote, doc, 650) && !/\b(?:may not|not be|cannot|insufficient|inadequate)\b/i.test(quote)
         ? [{ documentIndex: index, quote, date }] : [];
     });
@@ -239,7 +280,8 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
     if (outlook && (!continuity.reviewedResidual || continuity.quote !== outlook.quote || continuity.documentIndex !== outlook.documentIndex)) {
       const horizon = /\b(?:12|twelve)\s+months\b/i.test(outlook.quote)
         ? 'für mindestens zwölf Monate' : /for the foreseeable future/i.test(outlook.quote)
-          ? 'für die absehbare Zukunft' : 'für den kurz- und langfristigen Finanzbedarf';
+          ? 'für die absehbare Zukunft' : workingCapitalLiquidityOutlook.test(outlook.quote)
+            ? 'für den laufenden Betriebskapitalbedarf' : 'für den kurz- und langfristigen Finanzbedarf';
       const reason = `Das Primärdokument mit Stand ${outlook.date} enthält einen positiven Liquiditätsausblick des Managements ${horizon}. Eine ausdrückliche Fortführungsbeurteilung fehlt.`;
       checks = checks.map(check => check === continuity
         ? { ...check, documentIndex: outlook.documentIndex, quote: outlook.quote, reason, reviewedResidual: true } : check);
@@ -258,10 +300,12 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
     }
   }
   const regulatory = checks.find(check => check.flag === 'regulatory' && check.finding === 'unknown');
-  if (regulatory && record.decisionBlocker?.flag !== 'regulatory'
-    && /(?:kein|nicht).{0,90}(?:konkret|aktuell|schadensereignis)|(?:konkret|aktuell|schadensereignis).{0,90}nicht belegt/i.test(regulatory.reason)) {
+  if (regulatory && record.decisionBlocker?.flag !== 'regulatory') {
+    const describesUnverifiedEvent = /(?:kein|nicht).{0,90}(?:konkret|aktuell|schadensereignis)|(?:konkret|aktuell|schadensereignis).{0,90}nicht belegt/i.test(regulatory.reason);
     for (const { doc, index } of datedEvidence.filter(item => item.date === datedEvidence[0].date)) {
-      const match = /(?:regulatory risks|governmental laws and regulations|regulatory requirements|(?:proposed, enacted, or are considering|are subject to)\s+(?:legislation|laws|regulations)[^.!?]{0,350}\bexport controls\b)/i.exec(doc.excerpt);
+      const disclosedExposure = /\bregulatory risks include (?:possible|potential)\s+(?:delays?|restrictions?|increases?)\b[^.!?]{0,370}/i.exec(doc.excerpt);
+      const match = disclosedExposure ?? (describesUnverifiedEvent
+        ? /(?:regulatory risks|governmental laws and regulations|regulatory requirements|(?:proposed, enacted, or are considering|are subject to)\s+(?:legislation|laws|regulations)[^.!?]{0,350}\bexport controls\b)/i.exec(doc.excerpt) : null);
       if (!match || !validQuote(match[0], doc)) continue;
       if (!regulatory.reviewedResidual || regulatory.documentIndex !== index || regulatory.quote !== match[0])
         checks = checks.map(check => check === regulatory ? { ...check, documentIndex: index, quote: match[0], reviewedResidual: true } : check);
@@ -320,7 +364,7 @@ function enrichStockDocumentEvidence(position: AnalysisPosition, record: Primary
   }
   if (checks === record.checks && metrics === record.metrics && JSON.stringify(gaps) === JSON.stringify(record.gaps)
     && JSON.stringify(notes) === JSON.stringify(record.documentNotes ?? [])) return record;
-  return { ...record, checks, metrics, gaps, documentNotes: notes, status: gaps.length ? 'unknown' : 'assessed' };
+  return { ...record, checks, metrics, gaps, decisionBlocker, documentNotes: notes, status: gaps.length ? 'unknown' : 'assessed' };
 }
 function munichReCashFromBalanceSheet(position: AnalysisPosition, documents: RiskDocument[]): RiskMetric | null {
   if (!isInsuranceStock(position)) return null;
@@ -787,6 +831,48 @@ function qualifyGermanFundKid(position: AnalysisPosition, check: RiskCheck, docu
   }
   return check;
 }
+function matchesTreasuryAuction(position: AnalysisPosition, document: RiskDocument): boolean {
+  const isin = riskInstrumentId(position);
+  return position.type === 'Bond' && /^US[A-Z0-9]{9}\d$/.test(isin) && document.identity === isin
+    && treasuryAuctionUrl(document.source.url)
+    && new RegExp(`\\bCUSIP(?:\\s+Number)?\\s*:?\\s*${isin.slice(2, -1)}\\b`, 'i').test(document.excerpt);
+}
+
+function qualifyTreasuryBondCheck(position: AnalysisPosition, check: RiskCheck, documents: RiskDocument[]): RiskCheck {
+  if (position.type !== 'Bond' || check.finding === 'risk' || !documents.some(document => matchesTreasuryAuction(position, document)))
+    return check;
+  const findPassage = (pattern: RegExp, auction: boolean) => {
+    for (const [documentIndex, document] of documents.entries()) {
+      if (auction ? !matchesTreasuryAuction(position, document)
+        : document.identity !== riskInstrumentId(position) || !treasuryGeneralUrl(document.source.url)) continue;
+      const quote = pattern.exec(document.excerpt)?.[0];
+      if (validQuote(quote, document)) return { documentIndex, quote };
+    }
+    return null;
+  };
+  if (check.flag === 'currency' && position.bondHolding?.source === 'user-confirmed' && position.bondHolding.currency === 'USD') {
+    const evidence = findPassage(/\bAccrued Interest\s+(?:per\s+\$[\d,.]+\s+\$[\d,.]+|from\s+[\d/]+\s+to\s+[\d/]+\s+\$[\d,.]+\s+per\s+\$[\d,.]+)/i, true);
+    if (evidence) return { ...check, ...evidence, finding: 'risk',
+      reason: 'Die Abrechnung bestätigt USD als Nominalwährung. Der Auktionsbeleg zur exakten CUSIP weist Stückzinsen in Dollar aus. Änderungen des USD/EUR-Kurses wirken sich auf den EUR-Wert des Bestands und der USD-Zahlungen aus.' };
+  }
+  if (check.finding !== 'unknown') return check;
+  let evidence: ReturnType<typeof findPassage> = null;
+  let reason = '';
+  if (check.flag === 'seniority') {
+    evidence = findPassage(/Treasury marketable securities are direct obligations of the U\.S\. government/i, false);
+    reason = 'Die Anleihe ist eine direkte Verpflichtung der US-Regierung. Ein besonderer Rang oder eine emissionsspezifische Besicherung ist in den geprüften Unterlagen nicht ausgewiesen.';
+  } else if (check.flag === 'liquidity') {
+    evidence = findPassage(/To sell a Treasury marketable security, you must work through a bank, broker, or dealer/i, false);
+    reason = 'Ein Verkauf vor Fälligkeit ist über eine Bank, einen Broker oder einen Händler möglich. Aktuelle Spanne, Handelstiefe und Ausführungskurs für diese Emission bleiben offen.';
+  } else if (check.flag === 'regulatory') {
+    evidence = findPassage(/\bUniform Offering Circular\b(?:(?!\[…\])[\s\S]){0,180}?\b31\s+CFR\s+Part\s+356\b/i, true);
+    reason = 'Die Emissionsankündigung verweist auf das Uniform Offering Circular und 31 CFR Part 356. Konkrete Auswirkungen auf den Anleger oder den Vertrieb bleiben offen.';
+  }
+  if (!evidence || (check.reviewedResidual && check.reason === reason
+    && check.documentIndex === evidence.documentIndex && check.quote === evidence.quote)) return check;
+  return { ...check, ...evidence, reason, reviewedResidual: true };
+}
+
 function qualifyCheck(position: AnalysisPosition, check: RiskCheck, documents: RiskDocument[], set?: RiskDocumentSet): RiskCheck {
   let qualified = qualifyMunichFinancingAndContinuity(position, check, documents);
   qualified = qualifyMunichLegalRisk(position, qualified, documents);
@@ -800,6 +886,7 @@ function qualifyCheck(position: AnalysisPosition, check: RiskCheck, documents: R
   qualified = qualifyQdveProductRisks(position, qualified, documents);
   qualified = qualifyVgwdProductRisks(position, qualified, documents);
   qualified = qualifyApolloEltifProductRisks(position, qualified, documents);
+  qualified = qualifyTreasuryBondCheck(position, qualified, documents);
   return set ? qualifyBitcoinCheck(position, qualified, set) : qualified;
 }
 const munichLegalRiskReason = '2025: Laufende Gerichts-, Aufsichts- und Schiedsverfahren; Munich Re erwartet keine erhebliche negative Wirkung. In den geprüften Auszügen fehlt eine Aktualisierung für 2026.';
@@ -911,6 +998,7 @@ function qualifyMcdRegulatoryRisk(position: AnalysisPosition, check: RiskCheck, 
 export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet): string {
   return createHash('sha256').update(JSON.stringify({ policy: RISK_POLICY, isin: riskInstrumentId(position),
     type: position.type, decisionBlockerVersion: 1, ...(position.type === 'Stock' ? { stockEvidenceVersion: 5 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
+    ...(set.documents.some(document => mappedSecIssuerCik(position, document)) ? { mappedSecIssuerReviewVersion: 1 } : {}),
     ...(position.isin.trim().toUpperCase() === 'DE0008430026' ? { munichReviewVersion: 4 } : {}),
     ...(position.isin.trim().toUpperCase() === 'US84615Q1031' ? { spaceXReviewVersion: 5 } : {}),
     ...(position.type === 'Crypto' ? { cryptoReviewVersion: 1 } : {}),
@@ -927,7 +1015,7 @@ export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet
         .sort((a, b) => `${a.country}:${a.validFrom}`.localeCompare(`${b.country}:${b.validFrom}`)),
     } } : {}),
     ...(isBitcoinResearchPosition(position) ? { bitcoinReviewVersion: 6 } : {}),
-    ...(position.type === 'Bond' && position.isin.trim().toUpperCase() === 'US912810SQ22'
+    ...(set.documents.some(document => matchesTreasuryAuction(position, document))
       ? { treasuryContextVersion: 1, nominalCurrency: position.bondHolding?.source === 'user-confirmed' ? position.bondHolding.currency : null } : {}),
     documents: set.documents.map(doc => [doc.source.url, doc.hash,
       position.type === 'Stock' || doc.sourceProvider === 'trade-republic-kid' || position.isin.trim().toUpperCase() === 'LU3170240538' ? doc.excerptVersion ?? 0 : 0])
@@ -961,11 +1049,13 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
       if (fallback.finding === 'unknown') gaps.push(`${flag}: ${fallback.reason}`);
       return fallback;
     }
-    const qualified = qualifyCheck(position, verifiedQuote && verifiedQuote !== check.quote ? { ...check, quote: verifiedQuote } : check, set.documents, set);
+    const modelCheck = { flag, finding: check.finding, reason: check.reason, documentIndex: check.documentIndex, quote: check.quote };
+    const qualified = qualifyCheck(position, verifiedQuote && verifiedQuote !== check.quote ? { ...modelCheck, quote: verifiedQuote } : modelCheck, set.documents, set);
     if (qualified.finding === 'unknown') gaps.push(`${flag}: ${qualified.reason.trim()}`);
     return { flag, finding: qualified.finding, reason: qualified.reason.trim().slice(0, 700),
-      documentIndex: qualified.finding === 'unknown' && qualified === check ? null : qualified.documentIndex,
-      quote: qualified.finding === 'unknown' && qualified === check ? '' : qualified.quote.trim() };
+      documentIndex: qualified.finding === 'unknown' && qualified === modelCheck ? null : qualified.documentIndex,
+      quote: qualified.finding === 'unknown' && qualified === modelCheck ? '' : qualified.quote.trim(),
+      ...(qualified.reviewedResidual ? { reviewedResidual: true } : {}) };
   });
   const proposedBlocker = value.decisionBlocker && typeof value.decisionBlocker === 'object'
     ? value.decisionBlocker as { flag?: unknown; reason?: unknown } : null;
@@ -1157,10 +1247,12 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     && reviewedBitcoinMiCarSource;
   const isValuationOrCurrency = (flag: RiskCheckName) => flag === 'valuation' || flag === 'currency';
   const reviewedApolloUncertainty = record.isin === 'LU3170240538' && record.status === 'unknown'
-    && materialRisks.length === 0 && record.checks.length === 8
+    && record.checks.length === 8
     && record.checks.some(check => check.finding === 'unknown' && isValuationOrCurrency(check.flag))
     && record.checks.every(check => (['identity', 'strategy', 'regulatory'].includes(check.flag) && check.finding === 'no-risk')
       || reviewedApolloStructuralRisk(check)
+      || (check.flag === 'currency' && check.finding === 'risk' && check.documentIndex !== null
+        && isApolloKid(record.sources[check.documentIndex]) && riskEvidenceTerms.currency.test(check.quote))
       || (isValuationOrCurrency(check.flag) && check.finding === 'unknown'))
     && record.gaps.length > 0
     && record.gaps.every(gap => /^(?:valuation|currency):|^Kein datiertes aktuelles Primärdokument/.test(gap))
@@ -1169,9 +1261,11 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
   const isReviewedApolloField = (check: RiskCheck) => reviewedApolloUncertainty
     && check.finding === 'unknown' && isValuationOrCurrency(check.flag);
   const productTerms = reviewedApolloUncertainty ? eltifProductTerms({ isin: record.isin, type: 'Fund' }) : null;
-  const decisionBlocker = record.decisionBlocker && record.checks.some(check =>
-    check.flag === record.decisionBlocker!.flag && check.finding === 'unknown' && !isReviewedApolloField(check))
-    ? record.decisionBlocker : undefined;
+  const proposedBlocker = record.decisionBlocker;
+  const decisionBlocker = proposedBlocker && record.checks.some(check =>
+    check.flag === proposedBlocker.flag && check.finding === 'unknown' && (!isReviewedApolloField(check)
+      || (check.flag === 'valuation' && !mentionsOnlyMissingOfficialNav(proposedBlocker.reason))))
+    ? proposedBlocker : undefined;
   const shorten = (value: string, limit: number) => {
     if (value.length <= limit) return value;
     const candidate = value.slice(0, limit);
@@ -1183,11 +1277,11 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     && check.finding === 'unknown' && record.sources.some(source => source.url === bitcoinMiningPoolSource.url)
     && /Mining pool shares.*7 Tage/i.test(check.reason) && /Hashing-Kontrolle bleibt offen/i.test(check.reason);
   const reviewedDebtResidual = (record.documentNotes ?? []).some(note => note.kind === 'payables-maturity');
-  const reviewedStockChecks = new Set(record.checks.filter(check => ['regulatory', 'going-concern'].includes(check.flag)
-    && check.finding === 'unknown' && check.reviewedResidual && check.documentIndex !== null).map(check => check.flag));
-  const reviewedStockResidual = record.status === 'unknown' && record.sources.length > 0
-    && record.checks.every(check => check.finding !== 'unknown' || check.notApplicable || reviewedStockChecks.has(check.flag))
-    && record.gaps.length > 0 && record.gaps.every(gap => reviewedStockChecks.has(gap.split(':', 1)[0] as RiskCheckName)
+  const reviewedChecks = new Set(record.checks.filter(check =>
+    check.finding === 'unknown' && check.reviewedResidual && check.documentIndex !== null).map(check => check.flag));
+  const reviewedResidual = record.status === 'unknown' && record.sources.length > 0
+    && record.checks.every(check => check.finding !== 'unknown' || check.notApplicable || reviewedChecks.has(check.flag))
+    && record.gaps.length > 0 && record.gaps.every(gap => reviewedChecks.has(gap.split(':', 1)[0] as RiskCheckName)
       || (gap.startsWith('debt-maturities:') && reviewedDebtResidual));
   const details = record.sources.length ? record.checks.map(check => {
     const reason = check.flag === 'currency' && isReviewedApolloField(check) && productTerms?.currencyHedged === false
@@ -1216,7 +1310,7 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     primaryDocumentsCheckedAt: new Date(record.checkedAt).toISOString(), primaryDocuments: record.sources,
     ...(record.isin === 'US84615Q1031' && record.excerptVersion ? { primaryExcerptVersion: record.excerptVersion } : {}),
     ...(record.documentsFingerprint ? { primaryDocumentsFingerprint: record.documentsFingerprint, primaryDocumentsFingerprintVersion: 2 as const } : {}),
-    ...(!decisionBlocker && (record.reviewedCachedReports || reviewedStockResidual || reviewedMunichUncertainty || reviewedMondelezUncertainty || reviewedMcdUncertainty || reviewedNovoUncertainty || reviewedLufthansaUncertainty || reviewedBitcoinUncertainty || reviewedApolloUncertainty)
+    ...(!decisionBlocker && (record.reviewedCachedReports || reviewedResidual || reviewedMunichUncertainty || reviewedMondelezUncertainty || reviewedMcdUncertainty || reviewedNovoUncertainty || reviewedLufthansaUncertainty || reviewedBitcoinUncertainty || reviewedApolloUncertainty)
       ? { decisionReadiness: 'reviewed-uncertainty' as const } : {}),
     ...(decisionBlocker ? { decisionBlocker } : {}),
     materialRisks, ...(structuralRisks.length ? { structuralRisks } : {}), rationale: visible.join('\n'), sources: record.sources };

@@ -721,7 +721,7 @@ it('keeps one analysis card for every currently held asset when an AI recommenda
   expect(screen.queryByText('Sold Asset')).not.toBeInTheDocument();
 });
 
-it('shows one card with durable facts for every held asset before the first analysis', async () => {
+it('shows analysis cards for investments and an equity summary for direct property', async () => {
   window.API.getLastPortfolioAnalysis = jest.fn().mockResolvedValue(null);
   const property = { ID: 4, name: 'Eigenheim', type: 'RealEstate', property_market_value: 500000,
     property_ownership_share: 50, property_mortgage_balance: 100000 } as Asset;
@@ -730,8 +730,9 @@ it('shows one card with durable facts for every held asset before the first anal
   const cryptoPlaceholder = screen.getByRole('region', { name: 'Noch kein Analyseergebnis für Crypto Asset' });
   expect(within(stockPlaceholder.closest('article')!).getByTestId('investor-facts-1')).toBeInTheDocument();
   expect(within(cryptoPlaceholder.closest('article')!).getByTestId('investor-facts-2')).toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'Noch kein Analyseergebnis für Eigenheim' }).closest('article')!)
-    .getByTestId('investor-facts-4')).toBeInTheDocument();
+  const propertyCard = screen.getByRole('article', { name: 'Eigenheim' });
+  expect(within(propertyCard).getByText(/Außerhalb der Portfolio-Analyse.*150.000,00/)).toBeInTheDocument();
+  expect(within(propertyCard).queryByTestId('investor-facts-4')).not.toBeInTheDocument();
   expect(screen.queryByText('Sold Asset')).not.toBeInTheDocument();
 });
 

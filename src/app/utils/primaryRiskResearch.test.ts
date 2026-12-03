@@ -917,7 +917,7 @@ it('loads Munich Re issuer reports for its German ISIN and reuses their dated ex
     fs.writeFileSync(file, JSON.stringify(saved));
     const upgraded = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now).collect(position);
     expect(fetcher).toHaveBeenCalledTimes(12);
-    expect(upgraded.documents.find(doc => doc.source.url.includes('Group-Annual-Report-2025'))?.excerptVersion).toBe(10);
+    expect(upgraded.documents.find(doc => doc.source.url.includes('Group-Annual-Report-2025'))?.excerptVersion).toBe(11);
     const wrongFetcher = jest.fn(async () => new Response(report.replaceAll('Munich Re', 'Other Company'), { headers: { 'content-type': 'application/pdf' } }));
     const wrong = await new PrimaryRiskResearch(path.join(folder, 'wrong.json'), wrongFetcher as unknown as typeof fetch, () => now).collect(position);
     expect(wrong.discoveryChecked).toBe(false);
@@ -979,7 +979,7 @@ it('loads Rheinmetall half-year and annual issuer reports for its verified ISIN'
     expect(first.documents.map(doc => doc.source.url)).toEqual(knownResearchSources(position));
     expect(first.documents[0].excerpt).toContain('Earnings after taxes');
     expect(first.documents[0].excerpt).toContain('Operating result margin');
-    expect(first.documents.every(doc => doc.excerptVersion === 9)).toBe(true);
+    expect(first.documents.every(doc => doc.excerptVersion === 10)).toBe(true);
     const second = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now).collect(position);
     expect(second.documents).toHaveLength(2);
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -1027,6 +1027,53 @@ it('uses a verified Treasury reopening when the original auction PDF is unavaila
     const repaired = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch,
       () => Date.parse('2026-10-29T10:00:00Z')).collect(position);
     expect(repaired.documents.every(document => document.source.title.trim().length > 0)).toBe(true);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+it('checks Treasury auction metadata by CUSIP and loads a discovered result on explicit reload', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-treasury-freshness-'));
+  const position = { id: 90, name: 'US Treasury Bond', isin: 'US912810SQ22', symbol: 'A281P1', type: 'Bond' } as AnalysisPosition;
+  const file = path.join(folder, 'documents.json');
+  const now = () => Date.parse('2026-12-03T10:00:00Z');
+  const announcement = 'A_20201015_1.pdf';
+  const result = 'R_20201021_3.pdf';
+  let directoryCusip = '912810SQ2';
+  const fetcher = jest.fn(async (url: string) => {
+    if (url.startsWith('https://api.fiscaldata.treasury.gov/')) {
+      expect(new URL(url).searchParams.get('filter')).toBe('cusip:eq:912810SQ2');
+      return Response.json({ data: [{ cusip: directoryCusip, auction_date: '2020-10-21',
+        pdf_filenm_announcemt: announcement, pdf_filenm_comp_results: result }] });
+    }
+    if (url.endsWith('.pdf')) return new Response('Treasury Bond. CUSIP Number 912810SQ2. Interest Rate 1-1/8%. Maturity Date August 15, 2040.',
+      { headers: { 'content-type': 'application/pdf' } });
+    return new Response('Treasury marketable securities can be sold before maturity through a broker.');
+  });
+  try {
+    const research = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, now);
+    const initial = await research.collect(position);
+    const sources = initial.documents.map(document => document.source);
+    expect(research.publicationStatus(position, sources)).toMatchObject({ freshnessSupported: true, freshnessDue: true });
+    fetcher.mockClear();
+    expect(await research.checkPublicationFreshness(position, sources)).toMatchObject({
+      freshnessMethod: 'treasury-auctions', newerReportAvailable: true,
+      discoveredReports: [{ url: expect.stringMatching(new RegExp(result + '$')), title: expect.stringContaining('Auktionsergebnis') }],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    directoryCusip = '912810TE8';
+    await expect(research.checkPublicationFreshness(position, sources)).rejects.toThrow('keine eindeutigen Daten zur CUSIP');
+    expect(research.publicationStatus(position, sources)).toMatchObject({ freshnessCheckSucceeded: false, newerReportAvailable: true });
+
+    directoryCusip = '912810SQ2';
+    const restarted = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, now);
+    const refreshed = await restarted.collect(position, undefined, [], true);
+    expect(refreshed.gaps).toEqual([]);
+    expect(refreshed.documents).toEqual(expect.arrayContaining([expect.objectContaining({ period: '2020-10-21',
+      source: expect.objectContaining({ title: expect.stringContaining('Auktionsergebnis') }) })]));
+    const refreshedSources = refreshed.documents.map(document => document.source);
+    expect(await restarted.checkPublicationFreshness(position, refreshedSources)).toMatchObject({
+      freshnessDue: false, publicationCheckVerified: true, newerReportAvailable: false,
+    });
+    expect(restarted.reuseCached(position, refreshedSources)?.documents).toHaveLength(refreshedSources.length);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
 
@@ -1208,14 +1255,14 @@ it('rebuilds cached stock excerpts created before the earnings and margin extrac
     const file = path.join(folder, 'documents.json');
     const research = new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now);
     const first = await research.collect(position);
-    expect(first.documents[0].excerptVersion).toBe(9);
+    expect(first.documents[0].excerptVersion).toBe(10);
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     delete saved.documents[0].excerptVersion;
     saved.documents[0].excerpt = 'Old excerpt';
     fs.writeFileSync(file, JSON.stringify(saved));
     const second = await new PrimaryRiskResearch(file, fetcher as unknown as typeof fetch, () => now).collect(position);
     expect(second.documents[0].excerpt).toContain('Net earnings attributable');
-    expect(second.documents[0].excerptVersion).toBe(9);
+    expect(second.documents[0].excerptVersion).toBe(10);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
 

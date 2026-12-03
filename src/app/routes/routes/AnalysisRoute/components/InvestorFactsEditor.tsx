@@ -117,7 +117,7 @@ export function AssetFactsEditor({ asset, facts, transactions, depotHistories, d
         <label>Untergrenze (%)<input className={input} inputMode="decimal" value={minimum} onChange={e => setMinimum(e.target.value)} /></label>
         <label>Obergrenze (%)<input className={input} inputMode="decimal" value={maximum} onChange={e => setMaximum(e.target.value)} /></label>
       </div>
-      <p className="text-gray-400">Zielgewichte beziehen sich auf das in FinPal erfasste Gesamtvermögen einschließlich Cash.</p>
+      <p className="text-gray-400">Zielgewichte beziehen sich auf den Gesamtwert der analysierten Anlagepositionen und des Cashbestands.</p>
       {error && <p role="alert" className="text-red-300">{error}</p>}
       <Button small onClick={save}>Angaben für {asset.name || `Asset ${asset.ID}`} speichern</Button>
       {facts.confirmedAt && <p className="text-gray-400">Bestätigt am {new Date(facts.confirmedAt).toLocaleString('de-DE')}</p>}

@@ -327,6 +327,11 @@ ipcMain.handle('portfolio-ai:refresh-risk', (event, asset: import('./app/utils/p
 ipcMain.handle('portfolio-ai:refresh-research', (event, asset: import('./app/utils/portfolioAnalysis').ResearchAsset) =>
   portfolioAnalysis.refreshOnlineResearch(asset, progress => {
     if (!event.sender.isDestroyed()) event.sender.send('portfolio-ai:progress', progress);
+  }, true));
+ipcMain.handle('portfolio-ai:evaluate-research', (event, asset: import('./app/utils/portfolioAnalysis').ResearchAsset,
+  connection: import('./app/utils/portfolioAnalysis').ResearchEvaluationConnection) =>
+  portfolioAnalysis.evaluateOnlineResearch(asset, connection, progress => {
+    if (!event.sender.isDestroyed()) event.sender.send('portfolio-ai:progress', progress);
   }));
 ipcMain.handle('portfolio-ai:open-source', (_event, value: string) => {
   const url = new URL(value);

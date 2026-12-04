@@ -97,6 +97,18 @@ async function checkInChromium(html, output) {
           document.querySelectorAll('[data-testid="asset-research-status"]').forEach(status => {
             if (status.scrollWidth > status.clientWidth + 1) errors.push('Asset research status exceeds its container');
           });
+          for (const research of root.querySelectorAll('details[data-testid^="asset-research-details-"]')) {
+            const panel = research.parentElement.getBoundingClientRect();
+            const heading = research.querySelector('summary').getBoundingClientRect();
+            const content = research.querySelector(':scope > div').getBoundingClientRect();
+            if (Math.abs(content.left - panel.left) > 1 || Math.abs(content.right - panel.right) > 1)
+              errors.push('Online-Recherche nutzt ausgeklappt nicht die volle Breite');
+            for (const button of research.parentElement.querySelectorAll('button')) {
+              const bounds = button.getBoundingClientRect();
+              if (bounds.top < heading.top - 1 || bounds.bottom > content.top + 1)
+                errors.push('Recherche-Button liegt außerhalb der Kopfzeile');
+            }
+          }
           root.querySelectorAll('[data-testid="candidate-market-quote"]').forEach(quote => {
             if (quote.scrollWidth > quote.clientWidth + 1) errors.push('Candidate quote exceeds its container');
           });
@@ -172,6 +184,9 @@ async function checkInChromium(html, output) {
           await scrollToSection('[data-testid="decision-profile-fields"]');
           const decisionScreenshot = await window.webContents.capturePage();
           fs.writeFileSync(path.join(output, 'decision-profile-900' + suffix + '.png'), decisionScreenshot.toPNG());
+          await scrollToSection('section:has(> div > details[data-testid^="asset-research-details-"])');
+          const assetResearchScreenshot = await window.webContents.capturePage();
+          fs.writeFileSync(path.join(output, 'asset-research-900' + suffix + '.png'), assetResearchScreenshot.toPNG());
           await scrollToSection('[data-testid="investor-facts-1"]');
           const assetScreenshot = await window.webContents.capturePage();
           fs.writeFileSync(path.join(output, 'asset-fields-900' + suffix + '.png'), assetScreenshot.toPNG());

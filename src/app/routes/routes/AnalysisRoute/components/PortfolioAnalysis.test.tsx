@@ -33,6 +33,7 @@ beforeEach(() => {
     refreshPortfolioForecast: jest.fn(),
     refreshPortfolioPrimaryRisk: jest.fn(),
     refreshPortfolioResearch: jest.fn(),
+    evaluatePortfolioResearch: jest.fn(),
     analyzePortfolio: jest.fn().mockResolvedValue({ summary: 'Diversifikation prüfen', warnings: ['Risiken berücksichtigen'], sources: [{ title: 'Report', url: 'https://example.com/report' }], generatedAt: '2026-10-02T10:00:00Z', priceUpdatedAt: null, model: 'account-model', recommendations: [
       { assetId: 1, action: 'Halten', rationale: 'Begründung', risk: 'Risiko', sourceIndexes: [0], tradeCheck: {
         costs: '100 EUR Marktwert, 1 EUR Gebühren entsprechen 1 %.', taxes: 'Verlusttöpfe unbekannt.', conclusion: 'Kein Verkauf zur Bereinigung.',
@@ -997,7 +998,38 @@ it('refreshes online research for one asset without starting a new AI analysis',
   expect(screen.queryByTestId('asset-research-loading-2')).not.toBeInTheDocument();
   await act(async () => { finish(response); });
   expect(window.API.analyzePortfolio).not.toHaveBeenCalled();
-  expect(screen.getByRole('status')).toHaveTextContent('KI-Bewertung wurde beibehalten');
+  expect(screen.getByRole('status')).toHaveTextContent('Für eine neue Empfehlung das Asset erneut analysieren.');
+});
+
+it('marks a single asset as blocked when its manual evaluation has no current search data', async () => {
+  jest.mocked(window.API.evaluatePortfolioResearch!).mockResolvedValue({
+    status: { assetId: 1, fetchedAt: null, expiresAt: null, discoveryExpiresAt: null },
+  });
+  render(<PortfolioAnalysis priceUpdatedAt={null} />, { preloadedState: { assets } });
+  await open(); fillProfile();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Analyse starten' })); });
+  jest.mocked(window.API.analyzePortfolio!).mockClear();
+  const section = screen.getByRole('region', { name: 'Online-Recherche für Stock Asset' });
+  await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Suchtreffer für Asset 1 auswerten' })); });
+  expect(window.API.evaluatePortfolioResearch).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), expect.objectContaining({ model: 'account-model' }));
+  expect(within(section).getByText(/Aktuelle Suchdaten fehlen/)).toBeVisible();
+  expect(screen.getByLabelText('Blockiert – Handelsstatus für Stock Asset')).toBeVisible();
+  const otherSection = screen.getByRole('region', { name: 'Online-Recherche für Crypto Asset' });
+  expect(within(otherSection).queryByText(/Aktuelle Suchdaten fehlen/)).not.toBeInTheDocument();
+  expect(window.API.refreshPortfolioResearch).not.toHaveBeenCalled();
+  expect(window.API.analyzePortfolio).not.toHaveBeenCalled();
+});
+
+it('explains that a full restart is needed when the evaluation IPC handler is missing', async () => {
+  jest.mocked(window.API.evaluatePortfolioResearch!).mockRejectedValue(new Error(
+    "Error invoking remote method 'portfolio-ai:evaluate-research': Error: No handler registered for 'portfolio-ai:evaluate-research'",
+  ));
+  render(<PortfolioAnalysis priceUpdatedAt={null} />, { preloadedState: { assets } });
+  await open(); fillProfile();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Analyse starten' })); });
+  const section = screen.getByRole('region', { name: 'Online-Recherche für Stock Asset' });
+  fireEvent.click(within(section).getByRole('button', { name: 'Suchtreffer für Asset 1 auswerten' }));
+  expect(await within(section).findByRole('alert')).toHaveTextContent('Bitte FinPal vollständig beenden und neu starten');
 });
 
 it('shows a failed manual search directly in the affected asset card', async () => {

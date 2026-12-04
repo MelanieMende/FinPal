@@ -109,6 +109,8 @@ contextBridge.exposeInMainWorld('API', {
   refreshPortfolioForecast: (request: import('./app/utils/portfolioAnalysis').PortfolioAnalysisRequest, assetId?: number, snapshot?: string) => ipcRenderer.invoke('portfolio-ai:refresh-forecast', request, assetId, snapshot),
   refreshPortfolioPrimaryRisk: (asset: import('./app/utils/portfolioAnalysis').ResearchAsset, investorContext: import('./app/utils/investorFacts').InvestorContext, documentsOnly?: boolean, reasoningEffort?: import('./app/utils/portfolioAnalysis').ReasoningEffort) =>
     ipcRenderer.invoke('portfolio-ai:refresh-risk', asset, investorContext, documentsOnly, reasoningEffort),
+  evaluatePortfolioResearch: (asset: import('./app/utils/portfolioAnalysis').ResearchAsset,
+    connection: import('./app/utils/portfolioAnalysis').ResearchEvaluationConnection) => ipcRenderer.invoke('portfolio-ai:evaluate-research', asset, connection),
   refreshPortfolioResearch: (asset: import('./app/utils/portfolioAnalysis').ResearchAsset) => ipcRenderer.invoke('portfolio-ai:refresh-research', asset),
   onPortfolioAnalysisProgress: (callback: (progress: import('./app/utils/portfolioAnalysis').PortfolioAnalysisProgress) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, progress: import('./app/utils/portfolioAnalysis').PortfolioAnalysisProgress) => callback(progress);

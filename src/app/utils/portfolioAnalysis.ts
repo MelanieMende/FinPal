@@ -245,12 +245,22 @@ export type PrimaryDocumentStatus = { assetId: number; loadedAt: string | null; 
   freshnessError?: string;
   newerReportAvailable?: boolean; publicationCheckVerified?: boolean; freshnessSupported?: boolean; freshnessDue?: boolean; freshnessCheckSucceeded?: boolean | null;
   freshnessCoverage?: 'sec-no-periodic-reports' | 'sec-prospectus-incomplete' | 'period-comparison-incomplete' };
+export const MISSING_ONLINE_RESEARCH = 'Aktuelle Suchdaten fehlen. Bitte die Online-Recherche neu laden.';
+export type ResearchEvaluationConnection = Pick<PortfolioAnalysisRequest, 'provider' | 'model' | 'reasoningEffort'>;
+
+export interface ResearchEvaluationResult {
+  status: AssetResearchStatus;
+  report?: PortfolioAnalysisResult;
+}
+
 export interface AssetResearchStatus {
   assetId: number;
   fetchedAt: string | null;
   expiresAt: string | null;
   text?: string;
   sources?: AnalysisSource[];
+  discoveryExpiresAt?: string | null;
+  evaluation?: { text: string; sources: AnalysisSource[]; checkedAt: string };
   startupRefresh?: { state: 'queued' | 'searching' | 'reused' | 'updated' | 'failed'; completed: number; total: number; reused: number; updated: number; failed: number; error?: string };
 }
 

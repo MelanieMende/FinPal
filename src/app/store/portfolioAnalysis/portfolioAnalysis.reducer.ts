@@ -4,7 +4,7 @@ import { buildAnalysisPositions, DEFAULT_ANALYSIS_MODEL } from '../../utils/port
 import { analysisAssetPositions, buildOpenOrderAssets } from '../../utils/openOrderAnalysis';
 import { MARKET_PRICE_UPDATED_AT_KEY } from '../../utils/syncTimestamps';
 import { resolveAcquisitionHistory, resolveTaxContext } from '../../utils/investorFacts';
-import type { PortfolioAnalysisRequest, PortfolioAnalysisResult, PortfolioAnalysisProgress, SavedPortfolioAnalysis, ResearchAsset } from '../../utils/portfolioAnalysis';
+import type { PortfolioAnalysisRequest, PortfolioAnalysisResult, PortfolioAnalysisProgress, SavedPortfolioAnalysis, ResearchAsset, ResearchEvaluationConnection, ResearchEvaluationResult } from '../../utils/portfolioAnalysis';
 import type { InvestorContext } from '../../utils/investorFacts';
 
 export interface AnalysisLogEntry { at: number; progress?: PortfolioAnalysisProgress; assetName?: string; message?: string }
@@ -163,18 +163,28 @@ export const refreshPortfolioPrimaryRisk = createAsyncThunk<
 }, { condition: (_asset, { getState }) => !getState().portfolioAnalysis.progress });
 
 export const refreshPortfolioResearch = createAsyncThunk<
-  PortfolioAnalysisResult,
-  ResearchAsset,
+  Partial<ResearchEvaluationResult>,
+  ResearchAsset & { evaluation?: ResearchEvaluationConnection },
   { state: { portfolioAnalysis: AnalysisState }; dispatch: ThunkDispatch<{ portfolioAnalysis: AnalysisState }, unknown, UnknownAction>; rejectValue: string }
->('portfolioAnalysis/refreshResearch', async (asset, { dispatch, requestId, rejectWithValue }) => {
+>('portfolioAnalysis/refreshResearch', async ({ evaluation, ...asset }, { dispatch, requestId, rejectWithValue }) => {
   let unsubscribe: (() => void) | undefined;
+  const restartMessage = evaluation
+    ? 'Bitte FinPal vollständig beenden und neu starten, um Online-Suchtreffer einzeln auszuwerten.'
+    : 'Bitte FinPal vollständig beenden und neu starten, um die Online-Recherche einzeln zu aktualisieren.';
   try {
-    if (!window.API.refreshPortfolioResearch) throw new Error('Bitte FinPal neu starten, um Online-Recherche einzeln zu aktualisieren.');
     unsubscribe = window.API.onPortfolioAnalysisProgress?.(progress => {
       dispatch(analysisProgressReceived({ progress, requestId }));
     });
-    return await window.API.refreshPortfolioResearch(asset);
+    if (evaluation) {
+      if (!window.API.evaluatePortfolioResearch) return rejectWithValue(restartMessage);
+      return await window.API.evaluatePortfolioResearch(asset, evaluation);
+    }
+    if (!window.API.refreshPortfolioResearch) return rejectWithValue(restartMessage);
+    const report = await window.API.refreshPortfolioResearch(asset);
+    return { report: report ?? undefined };
   } catch (error) {
+    const channel = evaluation ? 'portfolio-ai:evaluate-research' : 'portfolio-ai:refresh-research';
+    if (error instanceof Error && error.message.includes(`No handler registered for '${channel}'`)) return rejectWithValue(restartMessage);
     return rejectWithValue(error instanceof Error ? error.message : 'Die Online-Recherche konnte nicht aktualisiert werden.');
   } finally { unsubscribe?.(); }
 }, { condition: (_asset, { getState }) => !getState().portfolioAnalysis.progress });
@@ -273,15 +283,17 @@ const slice = createSlice({
       state.targetAssetId = action.meta.arg.id;
       state.restoreBlocked = true;
       state.startedAt = Date.now();
-      state.progress = { stage: 'research', activeAssetId: action.meta.arg.id, researchCompleted: 0, researchTotal: 1, lastActivityAt: state.startedAt };
+      state.progress = { stage: action.meta.arg.evaluation ? 'semantic-research' : 'research', activeAssetId: action.meta.arg.id, researchCompleted: 0, researchTotal: 1, lastActivityAt: state.startedAt };
       state.requestId = action.meta.requestId;
       state.error = null;
     })
     .addCase(refreshPortfolioResearch.fulfilled, (state, action) => {
       state.targetAssetId = null;
       state.progress = null; state.requestId = null;
-      state.lastResult = action.payload;
-      state.result = action.payload;
+      if (action.payload.report) {
+        state.lastResult = action.payload.report;
+        state.result = action.payload.report;
+      }
     })
     .addCase(refreshPortfolioResearch.rejected, (state, action) => {
       state.targetAssetId = null;

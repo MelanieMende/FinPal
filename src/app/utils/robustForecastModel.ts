@@ -1,3 +1,4 @@
+import { MISSING_ONLINE_RESEARCH } from './portfolioAnalysis';
 import type { AnalysisSource, AssetRecommendation, NewAssetRecommendation, PortfolioAnalysisRequest, PortfolioAnalysisResult } from './portfolioAnalysis';
 import { allocationCandidateKey, type PortfolioAllocation } from './portfolioAllocation';
 import { buildForecastAllocation, validReturnForecast, type ReturnForecast, type ForecastRiskModel } from './portfolioForecastOptimization';
@@ -16,12 +17,17 @@ export interface FundamentalRiskAssessment {
   primaryDocumentIdentity?: { type: string; isin: string };
   primaryDocumentGaps?: string[];
   decisionReadiness?: 'reviewed-uncertainty';
+  onlineResearchMissing?: true;
   decisionBlocker?: { flag: string; reason: string };
   materialRisks: string[];
   structuralRisks?: string[];
   rationale: string;
   sources: AnalysisSource[];
 }
+export function assetDataBlocker(risk?: FundamentalRiskAssessment): string | undefined {
+  return risk?.onlineResearchMissing ? MISSING_ONLINE_RESEARCH : risk?.decisionBlocker?.reason;
+}
+
 export interface RobustModelDetails {
   version: 2 | 3;
   decisionStatus: 'stable-scenario' | 'review-required' | 'no-trades';
@@ -147,6 +153,7 @@ export function readFundamentalRisks(value: unknown, sources: AnalysisSource[]):
     }) } : {}),
     ...(v.decisionReadiness === 'reviewed-uncertainty' && v.sourceIndexes.length > 0
       ? { decisionReadiness: 'reviewed-uncertainty' as const } : {}),
+    ...(v.onlineResearchMissing === true ? { onlineResearchMissing: true as const } : {}),
     ...(v.decisionBlocker && flags.includes(v.decisionBlocker.flag) && typeof v.decisionBlocker.reason === 'string' && v.decisionBlocker.reason.length >= 20 && v.decisionBlocker.reason.length <= 700 ? { decisionBlocker: { flag: v.decisionBlocker.flag, reason: v.decisionBlocker.reason } } : {}),
     materialRisks: v.materialRisks, rationale: v.rationale, sources: v.sourceIndexes.map((i: number) => sources[i]) }));
 }
@@ -154,7 +161,10 @@ export function readFundamentalRisks(value: unknown, sources: AnalysisSource[]):
 export function buildRobustForecastAllocation(request: PortfolioAnalysisRequest, forecasts: ReturnForecast[] = [], candidates: NewAssetRecommendation[] = [],
   previous?: PortfolioAnalysisResult, decisions?: AssetRecommendation[], reviewedUnavailableKeys: string[] = [], fundamentals: FundamentalRiskAssessment[] = [],
   frozenKeys: ReadonlySet<string> = new Set(), reinvestmentDecisions?: AssetRecommendation[]): PortfolioAllocation {
-  const explicitBlockers = new Map(fundamentals.filter(item => item.decisionBlocker).map(item => [item.key, item.decisionBlocker!]));
+  const explicitBlockers = new Map(fundamentals.flatMap(item => {
+    const reason = assetDataBlocker(item);
+    return reason ? [[item.key, { reason }] as const] : [];
+  }));
   const allFrozen = new Set([...frozenKeys, ...explicitBlockers.keys()]);
   const supplied = new Map<string, ReturnForecast>();
   if (request.targetAssetId !== undefined) for (const f of previous?.allocationPlan?.optimization?.forecasts ?? []) if (validReturnForecast(f)) supplied.set(f.key, f);

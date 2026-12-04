@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Button, Card, Dialog, H5, Icon, Intent, Spinner, Tooltip } from '@blueprintjs/core';
 import { useAppSelector, useAppDispatch } from '../../../../hooks';
-import { ANALYSIS_TIMEOUT_MS, DEFAULT_ANALYSIS_MODEL, buildAnalysisPositions, validateAnalysisRequest, type AnalysisPosition, type AssetRecommendation, type AssetResearchStatus, type InvestmentProfile, type PortfolioAnalysisProgress } from '../../../../utils/portfolioAnalysis';
+import { ANALYSIS_TIMEOUT_MS, DEFAULT_ANALYSIS_MODEL, MISSING_ONLINE_RESEARCH, buildAnalysisPositions, validateAnalysisRequest, type AnalysisPosition, type AssetRecommendation, type AssetResearchStatus, type InvestmentProfile, type PortfolioAnalysisProgress } from '../../../../utils/portfolioAnalysis';
 import type { ChatGptModel, ChatGptStatus } from '../../../../utils/chatGptAuth';
 import { analyzePortfolio, refreshPortfolioForecast, refreshPortfolioPrimaryRisk, refreshPortfolioResearch, setAnalysisOpen, clearAnalysisResult } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import { formatSyncTime } from '../../../../utils/syncTimestamps';
@@ -24,7 +24,7 @@ import { useInvestorFacts } from '../../../../utils/useInvestorFacts';
 import { isCurrentlyHeldAsset, realEstateEquityEUR } from '../../../../utils/heldAssets';
 import { buildInvestorContext } from '../../../../utils/investorFacts';
 import { allocationCandidateKey } from '../../../../utils/portfolioAllocation';
-import type { FundamentalRiskAssessment } from '../../../../utils/robustForecastModel';
+import { assetDataBlocker, type FundamentalRiskAssessment } from '../../../../utils/robustForecastModel';
 import { displayResearchSourceTitle } from '../../../../utils/researchSourceLabel';
 
 export const ANALYSIS_PROFILE_KEY = 'finpal.portfolioAnalysis.profile.v1';
@@ -116,6 +116,26 @@ function researchIsReusable(status: AssetResearchStatus | undefined, now: number
   const expires = status?.expiresAt ? Date.parse(status.expiresAt) : NaN;
   return Number.isFinite(fetched) && fetched <= now && now < expires;
 }
+function currentSearchDataMissing(status: AssetResearchStatus | undefined, now: number) {
+  return status?.discoveryExpiresAt !== undefined
+    && (status.discoveryExpiresAt === null || Date.parse(status.discoveryExpiresAt) <= now);
+}
+
+function ResearchFinding({ status, now, openSource }: { status?: AssetResearchStatus; now: number;
+  openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void }) {
+  if (currentSearchDataMissing(status, now)) return <p className="mb-0 mt-2 text-xs font-semibold text-red-300">Blockiert · {MISSING_ONLINE_RESEARCH}</p>;
+  if (!status || status.discoveryExpiresAt === undefined) return null;
+  const finding = status.evaluation;
+  return finding ? <details className="mt-2 min-w-0 break-words text-xs text-gray-300">
+    <summary className="cursor-pointer font-semibold text-emerald-300">Inhaltlich ausgewertet am {formatSyncTime(finding.checkedAt)}</summary>
+    <p className="mb-1 whitespace-pre-wrap break-words">{finding.text}</p>
+    {!!finding.sources.length && <ul className="my-1 space-y-1">
+      {finding.sources.map(source => <li key={source.url}><a href={source.url} onClick={event => openSource(event, source.url)}
+        target="_blank" rel="noopener noreferrer" className="break-all text-indigo-300 underline">{source.title}</a></li>)}
+    </ul>}
+  </details> : <p className="mb-0 mt-2 text-xs text-gray-400">Aktuelle Suchdaten sind noch nicht inhaltlich ausgewertet.</p>;
+}
+
 export function AssetResearchIndicator({ status, now }: { status?: AssetResearchStatus; now: number }) {
   const reusable = researchIsReusable(status, now);
   return <p data-testid="asset-research-status" className={`m-0 min-w-0 break-words text-xs ${reusable ? 'text-sky-200' : 'text-gray-400'}`}>
@@ -404,14 +424,18 @@ function recommendationCategory(recommendation: AssetRecommendation, risk?: Fund
     || (risk.status === 'unknown' && risk.decisionReadiness !== 'reviewed-uncertainty'
       && (!!risk.primaryDocumentsCheckedAt || isDeferredRiskReview(recommendation))));
   const deferred = isDeferredRiskReview(recommendation) && !incompleteRisk;
-  const riskBlocked = !!risk?.decisionBlocker || incompleteRisk;
+  const riskBlocked = !!assetDataBlocker(risk) || incompleteRisk;
   const blocked = freshnessBlocked || riskBlocked
     || (isBlockedRecommendation(recommendation) && !deferred && !isCostBlockedHold(recommendation) && !isStrategicUnblockedHold(recommendation));
   return { blocked, deferred: deferred && !blocked, incompleteRisk, riskBlocked };
 }
-export function AssetRecommendationStatus({ recommendation, assetName, risk, freshnessBlocked = false, reportsNeedReload = false }: { recommendation: AssetRecommendation; assetName: string; risk?: FundamentalRiskAssessment; freshnessBlocked?: boolean; reportsNeedReload?: boolean }) {
-  const { blocked, deferred, incompleteRisk } = recommendationCategory(recommendation, risk, freshnessBlocked || reportsNeedReload);
-  const status = reportsNeedReload
+export function AssetRecommendationStatus({ recommendation, assetName, risk, freshnessBlocked = false, reportsNeedReload = false, searchDataMissing = false }: { recommendation: AssetRecommendation; assetName: string; risk?: FundamentalRiskAssessment; freshnessBlocked?: boolean; reportsNeedReload?: boolean; searchDataMissing?: boolean }) {
+  const { blocked, deferred, incompleteRisk } = recommendationCategory(recommendation, risk, freshnessBlocked || reportsNeedReload || searchDataMissing);
+  const status = searchDataMissing
+    ? { title: 'Blockiert – aktuelle Suchdaten fehlen', detail: MISSING_ONLINE_RESEARCH }
+    : risk?.onlineResearchMissing
+    ? { title: 'Blockiert – erneute Analyse erforderlich', detail: 'Die gespeicherte Entscheidung wurde ohne aktuelle Suchdaten blockiert.' }
+    : reportsNeedReload
     ? { title: 'Blockiert – neue oder geänderte Primärberichte', detail: 'Vor der Analyse zuerst die neuen oder geänderten Berichte laden.', color: 'text-red-400', icon: 'ban-circle' as const }
     : freshnessBlocked
     ? { title: 'Blockiert – Aktualität der Primärberichte offen', detail: 'Vor einer Handlungsempfehlung die Aktualität der Primärberichte prüfen. Die gespeicherte Empfehlung kann veraltet sein.', color: 'text-red-400', icon: 'ban-circle' as const }
@@ -666,7 +690,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     void refresh();
     const timer = window.setInterval((): void => { void refresh(); }, 5000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [open, researchAssets, result, analyzing]);
+  }, [open, researchAssets, result, analyzing, busy]);
   const snapshot = JSON.stringify({ positions, profile, priceUpdatedAt, investorContext, openOrderAssets });
   const stale = !!result && comparableAnalysisSnapshot(resultSnapshot) !== comparableAnalysisSnapshot(snapshot);
   const aiConnected = provider === 'chatgpt' ? chatGpt.connected : hasKey;
@@ -847,21 +871,28 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     });
   }
 
-  function refreshResearch(assetId: number) {
+  function refreshResearch(assetId: number, evaluate = false) {
     void run(async () => {
-      if (!result) throw new Error('Für die Online-Recherche ist zuerst eine gespeicherte Analyse erforderlich.');
       const asset = analysisPositions.find(position => position.id === assetId);
       if (!asset) throw new Error('Das Asset ist nicht mehr im Portfolio vorhanden.');
       setResearchErrors(previous => { const next = { ...previous }; delete next[assetId]; return next; });
       try {
-        await dispatch(refreshPortfolioResearch({ id: asset.id, name: asset.name, isin: asset.isin,
-          symbol: asset.symbol, type: asset.type })).unwrap();
+        const { status } = await dispatch(refreshPortfolioResearch({ id: asset.id, name: asset.name, isin: asset.isin,
+          symbol: asset.symbol, type: asset.type, ...(evaluate ? { evaluation: { provider, model, reasoningEffort } } : {}) })).unwrap();
+        if (alive.current) {
+          if (status) {
+            setResearchStatus(previous => [...previous.filter(item => item.assetId !== status.assetId), status]);
+            setNow(Date.now());
+            if (status.evaluation) setNotice(`Auswertung der Online-Suchtreffer für ${asset.name} gespeichert.`);
+          } else {
+            setNotice(`Online-Recherche für ${asset.name} aktualisiert.${result ? ' Für eine neue Empfehlung das Asset erneut analysieren.' : ''}`);
+          }
+        }
       } catch (error) {
-        const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Die Online-Recherche konnte nicht aktualisiert werden.';
+        const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Die Online-Recherche konnte nicht abgeschlossen werden.';
         if (alive.current) setResearchErrors(previous => ({ ...previous, [assetId]: message }));
         throw error;
       }
-      if (alive.current) setNotice(`Online-Recherche für ${asset.name} aktualisiert. Die KI-Bewertung wurde beibehalten; für eine aktualisierte Empfehlung das Asset neu analysieren.`);
     });
   }
 
@@ -876,7 +907,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       : 'Aktueller Bestand: 0. Die Anlageentscheidung steht bei der offenen Order.',
     risk: 'Kein assetbezogener KI-Risikotext verfügbar.', sourceIndexes: [],
   }) : [];
-  function renderOrderReview(assetId: number, order: TradeRepublicOpenOrder, riskStale = false) {
+  function renderOrderReview(assetId: number, order: TradeRepublicOpenOrder, riskStale = false, researchBlocker?: string) {
+    if (researchBlocker) return <p className="text-xs text-red-300">Orderbewertung blockiert · {researchBlocker}</p>;
     const review = result?.openOrderReviews?.find(item => item.assetId === assetId && item.orderBasis === orderBasis(order));
     return <div className="my-2 rounded border border-white/10 bg-slate-950/25 p-2" aria-label="Orderprüfung">
       {review ? <>
@@ -1066,14 +1098,15 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
           <Button icon="refresh" disabled={busy || !analysisPositions.length || !result} onClick={() => refreshForecast()}>Alle Forecasts neu laden</Button>
         </div>
         <p className="mt-1 text-xs text-gray-400">Die Analyse verbindet Recherche und Portfoliomodell mit einer qualitativen KI-Auswertung. „Alle Forecasts neu laden“ aktualisiert Forecasts und Zielgewichtung.</p>
-        <p className="mt-1 text-xs text-gray-400">Erfolgreiche deterministische Online-Suchen werden je Asset 24 Stunden wiederverwendet. Die anschließende KI-Auswertung startet keine eigene Websuche; Bestände, Kurse und Anlageprofil werden erneut ausgewertet.</p>
+        <p className="mt-1 text-xs text-gray-400">Erfolgreiche deterministische Online-Suchen werden je Asset 24 Stunden wiederverwendet. Die inhaltliche Auswertung prüft die Suchtreffer je Asset und speichert den Befund für die weitere Analyse.</p>
         {!result && analysisPositions.length > 0 && <section aria-label="Webrecherche je Asset" className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
           {analysisPositions.map(position => {
             const asset = assets.find(item => item.ID === position.id);
+            const research = researchStatus.find(status => status.assetId === position.id);
             return <article key={position.id} className="min-w-0 rounded-lg border border-white/10 p-4">
               <p className="m-0 break-words text-sm font-bold text-white">{position.name}</p>
               <TradeRepublicOrderList orders={openOrders.byAsset.get(position.id)} fetchedAt={openOrders.fetchedAt}
-                renderReview={order => renderOrderReview(position.id, order)} />
+                renderReview={order => renderOrderReview(position.id, order, false, currentSearchDataMissing(research, now) ? MISSING_ONLINE_RESEARCH : undefined)} />
               <section aria-label={`Noch kein Analyseergebnis für ${position.name}`} className="mt-3 rounded border border-white/10 bg-slate-950/25 p-3 text-xs text-gray-400">
                 Noch kein KI-Analyseergebnis vorhanden.
               </section>
@@ -1083,7 +1116,18 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                   depotTaxContexts={investorFacts.depotTaxContexts} onSave={value => saveInvestorFacts({ ...investorFacts,
                     assets: { ...investorFacts.assets, [asset.ID]: value } })} />
               </div>}
-              <div className="mt-3"><AssetResearchIndicator status={researchStatus.find(status => status.assetId === position.id)} now={now} /></div>
+              <section className="mt-3" aria-label={`Online-Recherche für ${position.name}`}>
+                <AssetResearchIndicator status={research} now={now} />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button small icon="refresh" disabled={busy} aria-label={`Online-Recherche für Asset ${position.id} neu laden`}
+                    onClick={() => refreshResearch(position.id)}>Recherche neu laden</Button>
+                  <Button small icon="refresh" disabled={busy} aria-label={`Suchtreffer für Asset ${position.id} auswerten`}
+                    onClick={() => refreshResearch(position.id, true)}>Suchtreffer auswerten</Button>
+                </div>
+                {progress?.stage === 'semantic-research' && progress.activeAssetId === position.id
+                  && <p role="status" className="mb-0 mt-2 text-xs text-sky-200">Suchtreffer werden ausgewertet.</p>}
+                <ResearchFinding status={research} now={now} openSource={openSource} />
+              </section>
             </article>;
           })}
         </section>}
@@ -1107,6 +1151,10 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
           {result.riskReviewUpdatedAt && <p className="text-sm text-amber-200">Die Risikoprüfung wurde nach dem KI-Analysetext aktualisiert. Das robuste Modellszenario unten wurde neu berechnet; Zusammenfassung und Einzelbegründungen stammen noch aus der früheren Analyse. Für eine neue Handlungsempfehlung die Gesamtanalyse erneut starten.</p>}
           <p className="text-sm text-gray-200 whitespace-pre-wrap">{result.summary}</p>
           <AnalysisMessages infos={result.infos} warnings={result.warnings} />
+          {researchStatus.some(status => currentSearchDataMissing(status, now)
+            && result.recommendations.some(rec => rec.assetId === status.assetId)
+            && !result.fundamentalRisks?.some(risk => risk.key === String(status.assetId) && risk.onlineResearchMissing))
+            && <p className="text-sm text-amber-200">Das gespeicherte Szenario enthält Assets, deren Suchdaten inzwischen fehlen. Die betroffenen Assets sind in ihren Karten blockiert.</p>}
           <AllocationReview plan={result.allocationPlan} />
           {fundingCheck && <section aria-label="Finanzierungsprüfung" className="rounded-lg border border-indigo-400/20 p-4 text-sm text-gray-300">
             <H5 className="text-sm text-indigo-300">Finanzierungsprüfung</H5>
@@ -1139,8 +1187,10 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               const position = analysisPositions.find(item => item.id === rec.assetId);
               const orderOnly = position?.shares === 0;
               const research = researchStatus.find(item => item.assetId === rec.assetId);
+              const searchDataMissing = currentSearchDataMissing(research, now);
               const reusable = researchIsReusable(research, now);
               const assetProgress = assetReloadStatus(progress, analysisState.targetAssetId, rec.assetId, reusable);
+              const evaluatingResearch = progress?.stage === 'semantic-research' && progress.activeAssetId === rec.assetId;
               const refreshingResearch = !!assetProgress?.refreshingResearch || research?.startupRefresh?.state === 'searching';
               const queuedResearch = research?.startupRefresh?.state === 'queued';
               const showGeneralProgress = assetProgress && !assetProgress.refreshingPrice && !assetProgress.refreshingForecast
@@ -1151,7 +1201,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               });
               const savedRecommendation = orderOnly ? undefined : result.recommendations.find(item => item.assetId === rec.assetId);
               const savedRisk = result.fundamentalRisks?.find(item => item.key === String(rec.assetId));
-              const notReviewed = !savedRisk || (!!savedRisk.primaryDocumentIdentity && !savedRisk.primaryDocumentsCheckedAt
+              const notReviewed = !savedRisk || (!!(savedRisk.primaryDocumentIdentity || savedRisk.onlineResearchMissing) && !savedRisk.primaryDocumentsCheckedAt
                 && savedRisk.status === 'unknown' && !savedRisk.sources.length);
               const risk = savedRisk ?? {
                 key: String(rec.assetId), status: 'unknown' as const, materialRisks: [],
@@ -1164,11 +1214,12 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               const researchNotice = result.mode === 'local' && rec.risk === 'Online-Suchtreffer wurden ohne semantische Auswertung gesammelt. Unternehmensmeldungen, Fondsunterlagen, Steuern und Spreads müssen vor einer Handlung inhaltlich geprüft werden.' ? rec.risk : null;
               return <article key={rec.assetId} className="min-w-0 rounded-lg border border-white/10 p-4">
               <div className="flex flex-wrap justify-between items-start gap-3"><span className="min-w-0 font-bold text-sm text-white [overflow-wrap:anywhere]">{assetName}</span>
-                {savedRecommendation || freshnessBlocked || reportsNeedReload || recommendationCategory(rec, savedRisk).riskBlocked ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} freshnessBlocked={freshnessBlocked} reportsNeedReload={reportsNeedReload} />
+                {savedRecommendation || freshnessBlocked || reportsNeedReload || searchDataMissing || recommendationCategory(rec, savedRisk).riskBlocked ? <AssetRecommendationStatus recommendation={rec} assetName={assetName} risk={savedRisk} freshnessBlocked={freshnessBlocked} reportsNeedReload={reportsNeedReload} searchDataMissing={searchDataMissing} />
                   : <span className="text-xs font-semibold text-amber-200">{orderOnly ? 'Offene Order · 0 Bestand' : 'Noch nicht analysiert'}</span>}
               </div>
               <TradeRepublicOrderList orders={openOrders.byAsset.get(rec.assetId)} fetchedAt={openOrders.fetchedAt}
-                renderReview={order => renderOrderReview(rec.assetId, order, freshnessBlocked || reportsNeedReload)} />
+                renderReview={order => renderOrderReview(rec.assetId, order, freshnessBlocked || reportsNeedReload,
+                  searchDataMissing ? MISSING_ONLINE_RESEARCH : savedRisk?.onlineResearchMissing ? 'Order mit aktuellen Suchdaten neu analysieren.' : undefined)} />
               <section aria-label={`${result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'} für ${assetName}`} className="mt-3 min-w-0 rounded border border-indigo-400/20 bg-indigo-500/5 p-3">
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                   <p className="m-0 text-xs font-bold text-indigo-200">{result.mode === 'ai' ? 'KI-Analyseergebnis' : 'Lokales Analyseergebnis'}</p>
@@ -1211,12 +1262,13 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                         : <p className="mb-0 mt-1 text-xs text-gray-400">Kein bestätigter aktueller Kurs verfügbar.</p>}
                 {position?.quote?.error && !assetProgress?.refreshingPrice && <p className="mb-0 mt-1 text-xs text-amber-200">{position.quote.error}</p>}
               </section>
-              <section aria-label={`Online-Recherche für ${assetName}`} className="my-3 min-w-0 rounded border border-white/10 bg-slate-950/25 p-3">
-                <div className="flex min-w-0 flex-wrap items-start gap-2">
-                  <details data-testid={`asset-research-details-${rec.assetId}`} className="group min-w-0 flex-1">
-                    <summary className={`flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${refreshingResearch ? 'text-sky-200' : research?.startupRefresh?.state === 'failed' || queuedResearch ? 'text-amber-300' : reusable ? 'text-emerald-300' : 'text-amber-300'}`}>
+              <section aria-label={`Online-Recherche für ${assetName}`} className="my-3 min-w-0 rounded border border-white/10 bg-slate-950/25 p-3 @container/research">
+                <div className="grid min-w-0 grid-cols-1 items-start gap-x-2 @lg/research:grid-cols-[minmax(0,1fr)_auto]">
+                  <details data-testid={`asset-research-details-${rec.assetId}`} className="group col-span-full row-start-1 row-end-4 grid min-w-0 grid-cols-subgrid grid-rows-subgrid @lg/research:row-end-3
+                      [&::details-content]:col-span-full [&::details-content]:row-start-3 @lg/research:[&::details-content]:row-start-2">
+                    <summary className={`col-start-1 row-start-1 flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${refreshingResearch ? 'text-sky-200' : research?.startupRefresh?.state === 'failed' || queuedResearch ? 'text-amber-300' : reusable ? 'text-emerald-300' : 'text-amber-300'}`}>
                       {refreshingResearch ? <Spinner size={14} /> : <Icon icon={reusable && !queuedResearch && research?.startupRefresh?.state !== 'failed' ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />}
-                      <span className="min-w-0 break-words">Online-Recherche: {refreshingResearch ? 'wird neu geladen' : queuedResearch ? 'wartet auf Aktualisierung'
+                      <span className="min-w-0 break-words">Online-Recherche: {evaluatingResearch ? 'wird ausgewertet' : refreshingResearch ? 'wird neu geladen' : queuedResearch ? 'wartet auf Aktualisierung'
                         : research?.startupRefresh?.state === 'failed' ? 'Aktualisierung fehlgeschlagen'
                           : reusable && research?.startupRefresh?.state === 'reused' ? 'gültig · aus Cache'
                             : reusable && research?.startupRefresh?.state === 'updated' ? 'gültig · neu recherchiert'
@@ -1226,7 +1278,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                     <div className="mt-2 min-w-0 space-y-2 border-t border-white/10 pt-2">
                       {research?.startupRefresh?.state === 'failed' && <p role="alert" className="m-0 text-xs text-amber-200">Online-Recherche beim App-Start fehlgeschlagen. {research.startupRefresh.error} Vorherige Suchdaten bleiben erhalten.</p>}
                       {researchNotice && <p className="m-0 text-xs text-gray-400">Hinweis: {researchNotice}</p>}
-                      {refreshingResearch
+                      {evaluatingResearch ? null : refreshingResearch
                         ? <div role="status" data-testid={`asset-research-loading-${rec.assetId}`} className="mb-0 flex items-center gap-2 text-xs text-sky-200"><Spinner size={14} /> {assetProgress?.refreshingResearch ? assetProgress.message : 'Online-Recherche wird ausgeführt'}</div>
                         : result.mode === 'local'
                           ? <p className="my-1 text-xs text-gray-400" data-testid={`local-market-data-status-${rec.assetId}`}>{localForecastKeys.has(String(rec.assetId)) ? 'Lokaler Forecast und deterministisch gefundene Onlinequellen vorhanden.' : 'Kein vollständiger lokaler Forecast verfügbar; Onlinequellen werden ohne inhaltliche Bewertung angezeigt.'}</p>
@@ -1240,11 +1292,17 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                       {!refreshingResearch && reusable && !research?.sources?.length && <p className="m-0 text-xs text-gray-400">Bei dieser Suche wurden keine verwendbaren Quellen gefunden.</p>}
                     </div>
                   </details>
-                  <Button small icon="refresh" disabled={busy || !position}
-                    aria-label={`Online-Recherche für Asset ${rec.assetId} neu laden`} onClick={() => refreshResearch(rec.assetId)}>
-                    Recherche neu laden
-                  </Button>
+                  <div className="col-start-1 row-start-2 mt-2 flex min-w-0 flex-wrap gap-2 @lg/research:col-start-2 @lg/research:row-start-1 @lg/research:mt-0">
+                    <Button small icon="refresh" disabled={busy || !position}
+                      aria-label={`Online-Recherche für Asset ${rec.assetId} neu laden`} onClick={() => refreshResearch(rec.assetId)}>
+                      Recherche neu laden
+                    </Button>
+                    <Button small icon="refresh" disabled={busy || !position} aria-label={`Suchtreffer für Asset ${rec.assetId} auswerten`}
+                      onClick={() => refreshResearch(rec.assetId, true)}>Suchtreffer auswerten</Button>
+                  </div>
                 </div>
+                <ResearchFinding status={research} now={now} openSource={openSource} />
+                {savedRisk?.onlineResearchMissing && !searchDataMissing && research?.discoveryExpiresAt && <p className="mb-0 mt-2 text-xs text-amber-200">Suchdaten sind wieder aktuell. Die Entscheidung bleibt bis zur erneuten Analyse blockiert.</p>}
                 {!refreshingResearch && researchErrors[rec.assetId] && <p role="alert" className="mb-0 mt-2 break-words text-xs text-red-300">{researchErrors[rec.assetId]}</p>}
               </section>
               <RiskReview risk={risk} notReviewed={notReviewed} openSource={openSource}
@@ -1258,12 +1316,12 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                   && /operating-margin: Keine periodisierte Zahl/i.test(risk.rationale)}
                 onRefreshRisk={() => refreshRisk(rec.assetId)}
                 refreshDisabled={busy || reportsNeedReload || !position} />
-              {assetProgress?.refreshingForecast
+              {!searchDataMissing && (assetProgress?.refreshingForecast
                 ? <section aria-label={`Prognose und Zielgewichtung ${assetName}`} data-testid={`asset-forecast-loading-${rec.assetId}`} className="my-3 flex items-center gap-2 rounded border border-sky-400/25 bg-sky-500/10 p-3 text-xs text-sky-200"><Spinner size={14} /> {assetProgress.message}</section>
                 : <AssetOptimizationDetails plan={result.allocationPlan} allocationKey={String(rec.assetId)} assetType={asset?.type}
-                  unheldAsset={orderOnly ? { name: assetName, forecast: savedRisk?.decisionBlocker ? undefined : result.openOrderForecasts?.find(item => item.key === String(rec.assetId)) } : undefined}
+                  unheldAsset={orderOnly ? { name: assetName, forecast: assetDataBlocker(savedRisk) ? undefined : result.openOrderForecasts?.find(item => item.key === String(rec.assetId)) } : undefined}
                   onOpenSource={openSource} onRefreshForecast={() => refreshForecast(rec.assetId)}
-                  refreshDisabled={busy || reportsNeedReload || !position} />}
+                  refreshDisabled={busy || reportsNeedReload || !!savedRisk?.onlineResearchMissing || !position} />)}
               {executions[rec.assetId]?.status !== 'open' && executions[rec.assetId] && <p
                 className="text-xs font-bold text-emerald-400" data-testid={`recommendation-execution-${rec.assetId}`}>
                 {executions[rec.assetId].status === 'done' ? 'Done' : 'Teilweise umgesetzt'} · {euros(executions[rec.assetId].amountEUR)} erfasst
@@ -1271,7 +1329,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               </p>}
               {rec.tradeDecision ? <TradeDecisionReview decision={rec.tradeDecision} />
                 : rec.action === 'Verkaufen' && <p className="text-xs text-sky-200">Diese gespeicherte Empfehlung enthält noch keine Abwägung von Halten und Reduzieren mit Kursszenarien. Über „Neu analysieren“ ergänzen.</p>}
-              {typeof rec.plannedAmountEUR === 'number' && !result.allocationPlan?.positions.some(position => position.key === String(rec.assetId)) && <p className="text-xs text-gray-400">Geplanter {rec.action === 'Verkaufen' ? 'Brutto-Verkaufsbetrag' : 'Kaufbetrag'} im Szenario: {euros(rec.plannedAmountEUR)}</p>}
+              {!searchDataMissing && typeof rec.plannedAmountEUR === 'number' && !result.allocationPlan?.positions.some(position => position.key === String(rec.assetId)) && <p className="text-xs text-gray-400">Geplanter {rec.action === 'Verkaufen' ? 'Brutto-Verkaufsbetrag' : 'Kaufbetrag'} im Szenario: {euros(rec.plannedAmountEUR)}</p>}
               {rec.orderRecommendation && <div className="rounded border border-indigo-400/20 bg-indigo-500/5 p-3 text-xs text-gray-300 space-y-1" aria-label="Empfohlene Orderart">
                 <p className="m-0"><span className="font-bold text-white">Orderart:</span> {rec.orderRecommendation.type === 'market' ? 'Market' : rec.orderRecommendation.type === 'limit' ? 'Limit' : rec.orderRecommendation.type === 'stop' ? 'Stop-Market' : 'Trailing Stop Loss'}{rec.orderRecommendation.validity === 'day' ? ' · tagesgültig' : rec.orderRecommendation.validity === '360-days' ? ' · 360 Tage' : ''}</p>
                 <p className="m-0"><span className="font-bold text-white">Ausführung:</span> {rec.orderRecommendation.execution === 'finpal-preview' ? 'FinPal-Preview vor Bestätigung' : 'manuell bei Trade Republic'}</p>

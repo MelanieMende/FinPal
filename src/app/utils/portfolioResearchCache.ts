@@ -3,14 +3,14 @@ import path from 'node:path';
 import type { AnalysisSource } from './portfolioAnalysis';
 import type { buildResearchSecurities } from './portfolioResearch';
 
-type Research = { text: string; sources: AnalysisSource[]; fetchedAt: number };
+export type CachedResearch = { text: string; sources: AnalysisSource[]; fetchedAt: number; inputFingerprint?: string };
 export const RESEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const RESEARCH_POLICY = 'forecast-currency-evidence-v4';
 const fresh = (timestamp: number, now: number) => Number.isFinite(timestamp) && timestamp <= now && now - timestamp < RESEARCH_CACHE_TTL_MS;
 
-/** Successful, sourced research is reusable for 24 hours, including after restart. */
+/** Stores research across restarts. Lookup requires freshness or a matching input fingerprint. */
 export class PortfolioResearchCache {
-  private readonly entries = new Map<string, Research>();
+  private readonly entries = new Map<string, CachedResearch>();
   constructor(private readonly file: string) {
     try {
       if (fs.statSync(file).size > 20_000_000) return;
@@ -19,11 +19,14 @@ export class PortfolioResearchCache {
       for (const entry of saved.entries.slice(-200)) {
         if (!Array.isArray(entry) || entry.length !== 2) continue;
         const [key, value] = entry;
-        let deterministic = false;
-        try { deterministic = JSON.parse(key).provider === 'deterministic-online'; } catch { /* Legacy keys remain readable if sourced. */ }
+        let acceptsEmptySources = false;
+        try {
+          const input = JSON.parse(key);
+          acceptsEmptySources = input.provider === 'deterministic-online' || input.scope === 'semantic-online';
+        } catch { /* Legacy keys remain readable if sourced. */ }
         if (typeof key !== 'string' || !value || typeof value.text !== 'string' || !value.text.trim()
           || typeof value.fetchedAt !== 'number' || !Number.isFinite(value.fetchedAt) || value.fetchedAt > Date.now()
-          || !Array.isArray(value.sources) || (!value.sources.length && !deterministic) || !value.sources.every((source: AnalysisSource) => {
+          || !Array.isArray(value.sources) || (!value.sources.length && !acceptsEmptySources) || !value.sources.every((source: AnalysisSource) => {
             if (!source || typeof source.title !== 'string' || typeof source.url !== 'string') return false;
             try { const url = new URL(source.url); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; }
             catch { return false; }
@@ -32,13 +35,17 @@ export class PortfolioResearchCache {
       }
     } catch { /* Missing or damaged cache must not prevent startup. */ }
   }
-  get(key: string): Research | undefined {
+  get(key: string): CachedResearch | undefined {
     const value = this.entries.get(key);
     if (value && fresh(value.fetchedAt, Date.now())) return value;
     return undefined;
   }
-  findForSecurity(security: ReturnType<typeof buildResearchSecurities>[number], includeDiscovery = false, provider?: string, includeStale = false): Research | undefined {
-    let latest: Research | undefined;
+  getMatchingInput(key: string, fingerprint: string): CachedResearch | undefined {
+    const value = this.entries.get(key);
+    return value?.inputFingerprint === fingerprint ? value : undefined;
+  }
+  findForSecurity(security: ReturnType<typeof buildResearchSecurities>[number], includeDiscovery = false, provider?: string, includeStale = false): CachedResearch | undefined {
+    let latest: CachedResearch | undefined;
     for (const [key, value] of this.entries) {
       if (!includeStale && !fresh(value.fetchedAt, Date.now())) continue;
       try {
@@ -51,7 +58,7 @@ export class PortfolioResearchCache {
     }
     return latest;
   }
-  set(key: string, value: Research): void {
+  set(key: string, value: CachedResearch): void {
     this.entries.delete(key);
     if (this.entries.size >= 200) this.entries.delete(this.entries.keys().next().value);
     this.entries.set(key, value);

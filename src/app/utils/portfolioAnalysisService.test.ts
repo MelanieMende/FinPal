@@ -602,12 +602,21 @@ it('does not replace cached research or the saved report when a refresh search f
   expect(new PortfolioAnalysisService(dir, jest.fn()).getLastResult()?.report.sources).toEqual(original.sources);
 });
 
-it('reuses deterministic held-asset discovery and runs one cached sourced search for new ideas', async () => {
+it('evaluates deterministic search results before the holdings analysis and reuses the saved evaluation until results change', async () => {
   const onlineProvider = jest.fn().mockResolvedValue({ assetId: 1, query: 'Asset', fetchedAt: Date.now(), searchStatus: 'completed', newsCount: 1,
     text: 'Deterministische Suche für Asset 1', sources: [{ title: 'Aktuelle Meldung', url: 'https://example.com/report' }] });
   const noIdeas = { ...report, newAssetRecommendations: [] as typeof report.newAssetRecommendations };
-  const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => JSON.parse(options?.body as string).tools
-    ? new Response(JSON.stringify(research)) : structuredResponse(noIdeas));
+  let canVerifySource = true;
+  const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const body = JSON.parse(options?.body as string);
+    if (!body.tools) return structuredResponse(canVerifySource ? noIdeas : { ...noIdeas,
+      recommendations: noIdeas.recommendations.map(recommendation => ({ ...recommendation, sourceIndexes: [] as number[] })) });
+    const input = JSON.parse(body.input[0].content);
+    if (input.searchResults && !canVerifySource) return new Response(JSON.stringify({ ...research, output: [research.output[0]] }));
+    return new Response(JSON.stringify(input.searchResults ? { ...research, output: [research.output[0],
+      { type: 'message', content: [{ ...research.output[1].content![0], text: `Belegter Befund: ${input.searchResults[0].title}` }] },
+    ] } : research));
+  });
   const service = new PortfolioAnalysisService(dir, mockedFetch, undefined,
     undefined, undefined, onlineProvider);
   service.saveKey('sk-testOnlyNotARealKey');
@@ -618,26 +627,42 @@ it('reuses deterministic held-asset discovery and runs one cached sourced search
   expect(progress.findIndex(event => event.stage === 'research')).toBeLessThan(progress.findIndex(event => event.stage === 'preparing'));
   expect(progress).toEqual(expect.arrayContaining([
     expect.objectContaining({ activeAssetId: 1, logDetail: expect.stringContaining('Online-Suche neu ausgeführt'), researchCompleted: 1, researchTotal: 1 }),
-    expect.objectContaining({ logDetail: 'Online-Recherche wurde ausgeführt', researchCompleted: 1, researchTotal: 1 }),
+    expect.objectContaining({ stage: 'semantic-research', activeAssetId: 1, researchCompleted: 1, researchTotal: 1 }),
   ]));
-  expect(mockedFetch).toHaveBeenCalled();
-  const bodies = mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string));
-  expect(bodies.filter(body => body.tools)).toHaveLength(1);
-  const firstAnalysis = bodies.findIndex(body => !body.tools);
-  const ideaSearch = bodies.findIndex(body => body.tools);
-  expect(firstAnalysis).toBeLessThan(ideaSearch);
-  expect(JSON.parse(bodies[ideaSearch].input[0].content)).toMatchObject({ securities: [], heldSecurities: [expect.objectContaining({ id: 1 })] });
-  expect(bodies[ideaSearch].instructions).toContain('Recherchiere zusätzlich bis zu fünf konkrete');
-  expect(JSON.parse(bodies[firstAnalysis].input[0].content).research).toContain('Deterministische Suche');
+  const inputs = () => mockedFetch.mock.calls.map(([, options]) => JSON.parse(JSON.parse(options?.body as string).input[0].content));
+  expect(inputs().slice(0, 3)).toEqual([
+    expect.objectContaining({ security: expect.objectContaining({ id: 1 }), searchResults: [expect.objectContaining({ title: 'Aktuelle Meldung' })] }),
+    expect.objectContaining({ research: expect.stringContaining('Belegter Befund: Aktuelle Meldung') }),
+    expect.objectContaining({ securities: [], heldSecurities: [expect.objectContaining({ id: 1 })] }),
+  ]);
+  expect(inputs()[1].research).not.toContain('Deterministische Suche für Asset 1');
   expect(service.getResearchStatus(request.positions)[0].fetchedAt).not.toBeNull();
+
+  const restarted = new PortfolioAnalysisService(dir, mockedFetch, undefined, undefined, undefined, onlineProvider);
   const reusedProgress: import('./portfolioAnalysis').PortfolioAnalysisProgress[] = [];
-  await service.analyze(request, event => reusedProgress.push(event));
-  expect(reusedProgress).toEqual(expect.arrayContaining([
-    expect.objectContaining({ activeAssetId: 1, logDetail: expect.stringContaining('Gespeicherte Recherche'), researchCompleted: 1, researchTotal: 1 }),
-    expect.objectContaining({ logDetail: 'Online-Recherche wurde ausgeführt', researchCompleted: 1, researchTotal: 1 }),
-  ]));
+  await restarted.analyze(request, event => reusedProgress.push(event));
+  expect(reusedProgress).toContainEqual(expect.objectContaining({ stage: 'semantic-research', activeAssetId: 1,
+    logDetail: expect.stringContaining('wiederverwendet'), researchCompleted: 1, researchTotal: 1 }));
   expect(onlineProvider).toHaveBeenCalledTimes(1);
-  expect(mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string)).filter(body => body.tools)).toHaveLength(1);
+  expect(inputs().filter(input => input.searchResults)).toHaveLength(1);
+  expect(inputs().filter(input => input.heldSecurities)).toHaveLength(1);
+
+  onlineProvider.mockResolvedValue({ ...await onlineProvider.mock.results[0].value, fetchedAt: Date.now() });
+  await restarted.refreshOnlineResearch(request.positions[0]);
+  await restarted.analyze(request);
+  expect(inputs().filter(input => input.searchResults)).toHaveLength(1);
+
+  onlineProvider.mockResolvedValue({ ...await onlineProvider.mock.results[0].value, fetchedAt: Date.now(),
+    sources: [{ title: 'Geänderte Meldung', url: 'https://example.com/report' }] });
+  await restarted.refreshOnlineResearch(request.positions[0]);
+  canVerifySource = false;
+  const withGap = await restarted.analyze(request);
+  expect(withGap.warnings).toContain('Asset: Die Online-Suchtreffer konnten nicht inhaltlich ausgewertet werden.');
+  expect(inputs().filter(input => input.portfolio).slice(-1)[0].research).not.toContain('Belegter Befund: Aktuelle Meldung');
+  canVerifySource = true;
+  await restarted.analyze(request);
+  expect(inputs().filter(input => input.searchResults)).toHaveLength(3);
+  expect(inputs().filter(input => input.portfolio).slice(-1)[0].research).toContain('Belegter Befund: Geänderte Meldung');
 });
 
 it('excludes direct property from research, recommendations and allocation', async () => {
@@ -669,7 +694,8 @@ it('does not search for new ideas when held analysis has no free cash or usable 
   const events: import('./portfolioAnalysis').PortfolioAnalysisProgress[] = [];
   const result = await service.analyze(noCash, event => events.push(event));
   expect(result.newAssetRecommendations).toEqual([]);
-  expect(mockedFetch.mock.calls.some(([, options]) => !!options?.body && !!JSON.parse(options?.body as string).tools)).toBe(false);
+  expect(mockedFetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string)).filter(body => body.tools)
+    .map(body => JSON.parse(body.input[0].content))).toEqual([expect.objectContaining({ searchResults: expect.any(Array) })]);
   expect(events.some(event => event.logDetail?.includes('Keine Recherche neuer Kaufideen'))).toBe(true);
 });
 

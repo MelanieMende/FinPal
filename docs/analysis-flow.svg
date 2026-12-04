@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1660" height="4130" viewBox="0 0 1660 4130" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1660" height="4430" viewBox="0 0 1660 4430" role="img" aria-labelledby="title description">
   <title id="title">FinPal Analyseablauf</title>
   <desc id="description">Flussdiagramm vom Laden der Finanzdaten über Recherche, Risikoprüfung mit aktuell bestätigten Verwahr-, Produkt- und Steuerangaben und Portfoliomodell bis zur validierten Empfehlung. Unterstützte Berichtsverzeichnisse werden manuell oder während der Analyse nach Ablauf von 24 Stunden geprüft; Zeitpunkt und Ergebnis des letzten Versuchs werden getrennt gespeichert. Der SEC-Abgleich vergleicht Einreichungen mit den geladenen Berichten und prüft neuere Prospekte anhand von ISIN oder belegter Aktienklasse; ein neuer Emittentenprospekt wird zum Laden angeboten und nach bestätigtem Abgleich bei späterem Laden weiter berücksichtigt. Weicht die geladene Berichtsliste vom letzten Abgleich ab, wird auch beim einzelnen Asset nach dem Laden erneut geprüft. Unklare Zuordnungen bleiben als ungeprüft sichtbar. Fehlgeschlagene Prüfungen bestätigen keine Aktualität; neue Berichte können anschließend ausdrücklich geladen werden. Wo kein geeigneter Abgleich verfügbar ist, bleibt die Aktualität ungeklärt. Ohne erforderliche Aktualitätsprüfung oder nach einem Abgleich ohne neuere Berichtsversion prüft die Gesamtanalyse, ob passende Primärberichte geladen und inhaltlich ausgewertet wurden. Ein gültiger gespeicherter Risikobefund wird wiederverwendet und an die Forecasts übergeben; fehlen Dokumente oder ein passender abgeschlossener Befund, werden Berichte geladen und Risiken ausgewertet, bevor die Forecasts starten. Neue oder geänderte Berichte werden ebenfalls geladen und neu ausgewertet. Geladene Primärberichte werden vollständig nach relevanten Belegen durchsucht; nur kompakte, relevante Auszüge gehen in die inhaltliche Bewertung ein. Ergebnistabellen enthalten nach Möglichkeit auch die vorangestellten Angaben zu Zeitraum und Einheit; Liquiditätsausblick und rechtlicher Rahmen werden gesondert berücksichtigt. Finanzierungsprüfung berücksichtigt auch dokumentierte längerfristige Verpflichtungen und Refinanzierungsabhängigkeiten. Bei nicht validierbaren Befunden, fehlendem Nettoergebnis trotz belegter Verlustlage oder fehlenden Schuldenfälligkeiten trotz passender Textstelle prüfen Einzel- und Gesamtanalyse sowie neue Anlagekandidaten gezielt nach; nur validierte Textbelege ergänzen den Befund. Kreditrahmen, gezogene Schulden und andere Verpflichtungen bleiben getrennt. Der optionale Trade-Republic-Dokumentensync behält nur erkannte Krypto-Vertrags-PDFs dauerhaft; andere Timeline-PDFs werden nach der temporären Prüfung entfernt. Eine ausdrücklich nutzerbestätigte Angabe zu direkt gehaltenen Kryptowerten kann zusammen mit bestätigter Trade-Republic-Verwahrung die angegebene Halteform zuordnen, ersetzt aber keine Produktverifizierung oder passenden Vertragsunterlagen. Bei Bitcoin werden MiCAR-Diensterahmen, Steuerquellen, Anbieterstatus und exakt passende Produktvertragsunterlagen getrennt bewertet. Bestätigt der Nutzer, dass bei Trade Republic keine BTC-Produktunterlagen verfügbar sind, gilt dies höchstens drei Monate als geprüfte Restunsicherheit; danach ist eine erneute Bestätigung erforderlich. Eine Anbieterzulassung oder Steuerregel belegt keine Produktbilligung. Die Bitcoin-Mining-Pool-Verteilung wird als aktuelle 7-Tage-Blockstichprobe geprüft; sie belegt keine tatsächliche Hashing-Kontrolle. Ein konkret begründeter Datenblocker friert nur das betroffene Asset zum aktuellen Wert ein; dafür werden weder Forecast noch Trade ermittelt. Andere Assets bleiben im Teilportfolio. Belegte Risiken sind Entscheidungsfaktoren und keine automatischen Blocker. Geprüfte Restunsicherheiten bleiben auch neben belegten regulatorischen Risiken gesondert sichtbar. Falls die Suche mit allen Kennungen fehlschlägt oder keine nutzbaren Nachrichten findet, folgt eine eigenständig zeitbegrenzte Suche mit dem aktuellen Namen; bei erneutem Fehler bleiben gespeicherte Ergebnisse erhalten. Erfolgreiche Suchen ohne Treffer werden als leeres Ergebnis gespeichert; bei Anbieterschemafehlern werden nur eigenständig validierte Treffer übernommen. Suchergebnis und Links sind in der Asset-Karte sichtbar und keine inhaltlich geprüften Belege. Bei US-Aktien ohne passende Tickerkennung kann ein eindeutig passender SEC-Emittent anhand eines Prospekts mit der exakten ISIN zugeordnet werden; ein Prospekt ersetzt keinen späteren Geschäftsbericht. Primärberichte und die gesonderte inhaltliche Risikoprüfung lassen sich auch für neu gehaltene Assets ohne gespeicherte Empfehlung ausführen; der Einzelbefund wird gespeichert, ohne die vorhandene Portfolioentscheidung zu verändern. fehlende oder nicht zugeordnete Berichte bleiben mit Gründen sichtbar und bestehende Befunde erhalten. Die manuelle Online-Recherche kann auch für neu gehaltene Assets ohne gespeicherten Einzelbefund durchgeführt werden; sie ergänzt Suchquellen und Cache, ohne eine Anlageempfehlung zu erfinden. Das Ergebnis enthält für jedes aktuell gehaltene Asset eine eigene Karte; dessen dauerhafte Einzelangaben stehen direkt unter dem KI-Ergebnis.</desc>
   <defs>
@@ -30,7 +30,7 @@
     </style>
   </defs>
 
-  <rect width="1660" height="4130" rx="24" fill="#ffffff"/>
+  <rect width="1660" height="4430" rx="24" fill="#ffffff"/>
   <text x="600" y="54" text-anchor="middle" class="title">FinPal Analyseablauf</text>
   <text x="600" y="86" text-anchor="middle" class="subtitle">Von aktuellen Finanzdaten zur fachlich begründeten und validierten Handlungsempfehlung</text>
   <rect x="900" y="112" width="240" height="24" rx="12" class="ai-badge"/>
@@ -68,11 +68,11 @@
   <text x="600" y="285" text-anchor="middle" class="small">Ohne Bestand und offene Order: Kursabruf überspringen</text>
   <text x="600" y="301" text-anchor="middle" class="small">Direkte Immobilien und unzugeordnete Orders ausnehmen</text>
 
-  <path d="M600 312 V354" class="edge"/>
+  <path d="M600 312 V340" class="edge"/>
   <text x="60" y="382" class="section">2 · RECHERCHE</text>
   <polygon points="600,342 770,414 600,486 430,414" class="decision"/>
   <text x="600" y="405" text-anchor="middle" class="node-title">Suchdaten aktuell?</text>
-  <text x="600" y="430" text-anchor="middle" class="node-text">Unverändert: Cache</text>
+  <text x="600" y="430" text-anchor="middle" class="node-text">Aktuell: Cache</text>
 
   <path d="M770 414 H960 V520" class="edge"/>
   <text x="855" y="401" class="edge-label">Nein</text>
@@ -84,7 +84,35 @@
   <text x="620" y="530" class="edge-label">Ja</text>
   <path d="M960 606 V640 H600" class="connector"/>
   <path d="M600 640 V680" class="edge"/>
-  <text x="820" y="660" text-anchor="middle" class="small">Danach KI-Verbindung vorbereiten</text>
+  <text x="835" y="660" text-anchor="middle" class="small">KI-Verbindung vorbereiten</text>
+
+  <polygon points="600,682 815,737 600,792 385,737" class="decision"/>
+  <text x="600" y="729" text-anchor="middle" class="node-title">Passender Befund je Asset?</text>
+  <text x="600" y="752" text-anchor="middle" class="small">Gespeichert für dieselben Suchtreffer</text>
+  <path d="M385 737 H220 V803" class="edge"/>
+  <text x="258" y="725" class="edge-label">Ja</text>
+  <path d="M815 737 H980 V803" class="edge"/>
+  <text x="857" y="725" class="edge-label">Fehlt / Treffer geändert</text>
+  <path d="M600 792 V818" class="edge"/>
+  <rect x="50" y="805" width="340" height="86" rx="14" class="positive"/>
+  <text x="220" y="841" text-anchor="middle" class="node-title">Befund wiederverwenden</text>
+  <text x="220" y="865" text-anchor="middle" class="small">Geprüfte Aussagen und Belegquellen</text>
+  <rect x="430" y="820" width="340" height="71" rx="14" class="warning"/>
+  <text x="600" y="850" text-anchor="middle" class="node-title">Aktuelle Suchdaten fehlen</text>
+  <text x="600" y="873" text-anchor="middle" class="small">Offene Datenlücke weitergeben</text>
+  <rect x="780" y="805" width="400" height="86" rx="14" class="research"/>
+  <rect x="1112" y="812" width="54" height="20" rx="10" class="ai-badge"/>
+  <text x="1139" y="826" text-anchor="middle" class="ai-badge-text">KI</text>
+  <text x="970" y="843" text-anchor="middle" class="node-title">Suchtreffer inhaltlich auswerten</text>
+  <text x="980" y="860" text-anchor="middle" class="small">Quellen prüfen und Befund je Asset speichern</text>
+  <text x="980" y="880" text-anchor="middle" class="small">Fehler: Datenlücke weitergeben und erneut versuchen</text>
+  <path d="M220 891 V924 H600" class="connector"/>
+  <path d="M600 891 V924" class="connector"/>
+  <path d="M980 891 V924 H600" class="connector"/>
+  <path d="M600 924 V978" class="edge"/>
+  <text x="621" y="954" class="small">Belegquellen an Risikoprüfung · Befunde an Bestandsanalyse</text>
+
+  <g transform="translate(0 300)">
   <text x="60" y="675" class="section">3 · RISIKOPRÜFUNG</text>
   <polygon points="600,680 790,760 600,840 410,760" class="decision"/>
   <text x="600" y="753" text-anchor="middle" class="node-title">Aktualitätsprüfung notwendig?</text>
@@ -239,7 +267,7 @@
   <text x="600" y="1668" text-anchor="middle" class="node-title">Bestand und Entscheidungsgrundlagen prüfen</text>
   <text x="600" y="1691" text-anchor="middle" class="node-text">EUR-Kovarianz: kurze Historien und Unsicherheit</text>
   <text x="600" y="1710" text-anchor="middle" class="node-text">Gebühren, Reserve, Finanzierung und Stresstests</text>
-  <text x="600" y="1727" text-anchor="middle" class="small">Aktiengattung separat anhand der Börsen-ISIN prüfen</text>
+  <text x="600" y="1727" text-anchor="middle" class="small">Online-Befunde nutzen · Aktiengattung per Börsen-ISIN</text>
 
   <path d="M600 1736 V1759" class="edge"/>
   <polygon points="600,1760 790,1818 600,1888 410,1818" class="decision"/>
@@ -313,6 +341,7 @@
   </g>
   </g>
 
+  </g>
   <text x="1240" y="75" class="section">MANUELLE BUTTONS</text>
   <text x="1240" y="98" class="small">Gestrichelte Linien: Zuordnung zum Schritt</text>
 
@@ -331,8 +360,9 @@
   <rect x="1230" y="522" width="400" height="84" rx="12" class="manual"/>
   <text x="1250" y="552" class="node-title">Recherche neu laden</text>
   <text x="1250" y="575" class="small">Online-Suche für ein Asset erneuern;</text>
-  <text x="1250" y="595" class="small">gespeicherte KI-Bewertung bleibt erhalten</text>
+  <text x="1250" y="595" class="small">Änderungen in der nächsten KI-Analyse auswerten</text>
 
+  <g transform="translate(0 300)">
   <path d="M1140 903 H1230" class="manual-link"/>
   <rect x="1230" y="862" width="400" height="84" rx="12" class="manual"/>
   <text x="1250" y="892" class="node-title">Aktualität prüfen</text>
@@ -358,4 +388,5 @@
   <text x="1250" y="2046" class="small">Kurse, Forecasts und Zielgewichtung;</text>
   <text x="1250" y="2066" class="small">bestehende KI-Analyse bleibt erhalten</text>
 
+  </g>
 </svg>

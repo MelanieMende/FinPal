@@ -38,6 +38,7 @@ const stageLabels: Record<PortfolioAnalysisProgress['stage'], string> = {
   forecast: 'Forecast wird aktualisiert',
   preparing: 'KI-Verbindung wird vorbereitet',
   research: 'Online-Recherche wird ausgeführt',
+  'semantic-research': 'Online-Suchtreffer werden inhaltlich ausgewertet',
   'ai-research': 'KI recherchiert fehlende Quellen im Web',
   'risk-review': 'Risikoprüfung',
   analysis: 'Portfolio und Empfehlungen werden analysiert',
@@ -88,6 +89,9 @@ function assetReloadStatus(progress: PortfolioAnalysisProgress | null, targetAss
     case 'research': return { message: progress.activeAssetId === assetId ? 'Onlinequellen werden gesucht'
       : researchReusable ? 'Gespeicherte Online-Recherche wird wiederverwendet' : 'Online-Suche steht noch aus',
       refreshingPrice: false, refreshingForecast: false, refreshingResearch: progress.activeAssetId === assetId || !researchReusable, refreshingRisk: false };
+    case 'semantic-research': return progress.activeAssetId === assetId
+      ? { message: stageLabels['semantic-research'], refreshingPrice: false, refreshingForecast: false, refreshingResearch: true, refreshingRisk: false }
+      : null;
     case 'ai-research': return { message: 'Fehlende Quellen werden mit KI recherchiert', refreshingPrice: false, refreshingForecast: false, refreshingResearch: true, refreshingRisk: false };
     case 'risk-review': return { message: progress.activeAssetId === assetId
       ? progress.activeRiskStep ? logRiskSteps[progress.activeRiskStep] ?? stageLabels['risk-review'] : stageLabels['risk-review']
@@ -910,6 +914,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
         <div>
           {analysisState.targetAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Einzelanalyse: {assets.find(asset => asset.ID === analysisState.targetAssetId)?.name || `Asset ${analysisState.targetAssetId}`}</p>}
           {progress.stage === 'prices' && progress.activeAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">Kurs wird aktualisiert: {assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`}</p>}
+          {progress.stage === 'semantic-research' && progress.activeAssetId != null && <p className="mt-0 mb-1 text-sm font-bold text-indigo-200">{assets.find(asset => asset.ID === progress.activeAssetId)?.name || `Asset ${progress.activeAssetId}`}</p>}
           {analysisState.targetAssetId != null && <p className="mt-0 mb-1 text-xs text-gray-400">Erfolgreiche Online-Suchdaten je Asset werden 24 Stunden wiederverwendet, auch aus einer Gesamtanalyse. Bestände, Kurse und Anlageprofil werden bei jeder Empfehlung neu ausgewertet.</p>}
           <p role="status" className="m-0 text-sm text-indigo-200">{analysisProgressLabel(progress)}{progress.researchTotal ? ` · ${progress.researchCompleted ?? 0}/${progress.researchTotal} ${progress.stage === 'prices' ? 'Kurse' : progress.stage === 'ai-research' ? 'Gruppen' : progress.activeCandidateName ? 'Kaufideen' : 'Assets'} abgeschlossen` : ''}</p>
           {progress.stage === 'risk-review' && progress.activeRiskStep && <p className="mt-1 mb-0 break-words text-xs text-sky-200">

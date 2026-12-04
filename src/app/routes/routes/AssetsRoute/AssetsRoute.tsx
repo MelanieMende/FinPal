@@ -44,6 +44,9 @@ export default function AnalysisRoute() {
 		return () => { active = false; };
 	}, []);
 	const totalWealth = assets.reduce((sum, asset) => sum + (assetsSelector.get_current_value(asset) || 0), 0) + totalLiquidity;
+	const tradeRepublicValue = brokerCache?.fetchedAt
+		? brokerCache.quotes.reduce((sum, quote) => sum + (Number.isFinite(quote.netValue) ? quote.netValue : 0), totalLiquidity)
+		: null;
 	const [selectedType, setSelectedType] = useState<Asset['type'] | null>(() => {
 		const savedType = localStorage.getItem(ASSET_TYPE_FILTER_KEY);
 		return filterableAssetTypes.find(({ type }) => type === savedType)?.type ?? null;
@@ -136,47 +139,47 @@ export default function AnalysisRoute() {
 					</Card>
                     <Card
                         data-testid="asset-trade-republic-value"
-                        title={brokerCache?.fetchedAt ? `Depotpositionen laut Trade Republic, Stand: ${formatSyncTime(brokerCache.fetchedAt)}. Cash ist separat ausgewiesen.` : 'Depotpositionen aus dem letzten Trade-Republic-Sync; Cash ist separat ausgewiesen.'}
+                        title={brokerCache?.fetchedAt ? `Depotpositionen laut Trade Republic vom ${formatSyncTime(brokerCache.fetchedAt)} plus verfügbares Cash.` : 'Depotpositionen aus dem letzten Trade-Republic-Sync plus verfügbares Cash.'}
                         className="glass-card py-2 px-4 flex items-center gap-3"
                     >
                         <div className="p-2 rounded-lg bg-indigo-500/10"><Icon icon="briefcase" className="text-indigo-500" size={16} /></div>
                         <div>
                             <div className="text-[10px] uppercase font-bold tracking-wider text-gray-400">Trade Republic</div>
-                            <div className={`text-lg font-bold ${brokerCache?.fetchedAt ? 'text-white' : 'text-slate-500'}`}>
-                                {brokerCache?.fetchedAt ? euroFormatter.format(brokerCache.quotes.reduce((sum, quote) => sum + (Number.isFinite(quote.netValue) ? quote.netValue : 0), 0)) : 'Nicht verfügbar'}
+                            <div className={`text-lg font-bold ${tradeRepublicValue === null ? 'text-slate-500' : 'text-white'}`}>
+                                {tradeRepublicValue === null ? 'Nicht verfügbar' : euroFormatter.format(tradeRepublicValue)}
                             </div>
                             {brokerCache?.fetchedAt && <div className="text-[10px] text-gray-400">Stand: {formatSyncTime(brokerCache.fetchedAt)}</div>}
                         </div>
                     </Card>
                     {valuesByType.filter(item => item.type === 'RealEstate').map(renderAssetTypeCard)}
-					<Card
-						data-testid="asset-cash-value"
-						interactive
-						role="link"
-						tabIndex={0}
-						title="Cash Management öffnen"
-						onClick={() => dispatch(changeSelectedTab('cashTab'))}
-						onKeyDown={(event) => {
-							if (event.key === 'Enter' || event.key === ' ') {
-								event.preventDefault();
-								dispatch(changeSelectedTab('cashTab'));
-							}
-						}}
-						className="glass-card py-2 px-4 flex items-center gap-3 cursor-pointer transition-colors duration-200 border-transparent hover:border-indigo-500/30"
-					>
-						<div className="p-2 rounded-lg bg-indigo-500/10">
-							<Icon icon="bank-account" className="text-indigo-500" size={16} />
-						</div>
-						<div>
-						<div className="text-[10px] uppercase font-bold tracking-wider text-gray-400">Verfügbares Cash</div>
-							<div className={`text-lg font-bold ${totalLiquidity === 0 ? 'text-slate-500' : 'text-white'}`}>{euroFormatter.format(totalLiquidity)}</div>
-						</div>
-					</Card>
 				</div>
 			</div>
-            <div data-testid="asset-type-row" className="mb-8 flex flex-wrap gap-4">
-                {valuesByType.filter(item => item.type !== 'RealEstate').map(renderAssetTypeCard)}
-            </div>
+			<div data-testid="asset-type-row" className="mb-8 flex flex-wrap gap-4">
+				<Card
+					data-testid="asset-cash-value"
+					interactive
+					role="link"
+					tabIndex={0}
+					title="Cash Management öffnen"
+					onClick={() => dispatch(changeSelectedTab('cashTab'))}
+					onKeyDown={(event) => {
+						if (event.key === 'Enter' || event.key === ' ') {
+							event.preventDefault();
+							dispatch(changeSelectedTab('cashTab'));
+						}
+					}}
+					className="glass-card py-2 px-4 flex items-center gap-3 cursor-pointer transition-colors duration-200 border-transparent hover:border-indigo-500/30"
+				>
+					<div className="p-2 rounded-lg bg-indigo-500/10">
+						<Icon icon="bank-account" className="text-indigo-500" size={16} />
+					</div>
+					<div>
+						<div className="text-[10px] uppercase font-bold tracking-wider text-gray-400">Verfügbares Cash</div>
+						<div className={`text-lg font-bold ${totalLiquidity === 0 ? 'text-slate-500' : 'text-white'}`}>{euroFormatter.format(totalLiquidity)}</div>
+					</div>
+				</Card>
+				{valuesByType.filter(item => item.type !== 'RealEstate').map(renderAssetTypeCard)}
+			</div>
 
 			{/* Asset Management Area */}
 			{assets.some(asset => asset.current_shares > 0 && asset.quote?.valuationCurrency === 'unknown') &&

@@ -48,7 +48,7 @@ describe('AssetsRoute component', () => {
 		expect(await screen.findByText('Zeitüberschreitung beim Abrufen offener Orders.')).toHaveAttribute('role', 'status');
 	});
 
-	it('places the four overview cards above the asset types and uses broker positions without cash', async () => {
+	it('shows broker positions plus cash and places the cash card before the asset types', async () => {
 		window.API.getTradeRepublicQuotes = jest.fn().mockResolvedValue({ fetchedAt: '2026-11-20T12:00:00Z', quotes: [
 			{ name: 'A', isin: 'US0000000001', netValue: 120 }, { name: 'B', isin: 'US0000000002', netValue: 80 },
 		] });
@@ -56,12 +56,15 @@ describe('AssetsRoute component', () => {
 		const total = screen.getByTestId('asset-total-wealth');
 		const overview = total.parentElement!;
 		expect(Array.from(overview.children).map(element => element.getAttribute('data-testid'))).toEqual([
-			'asset-total-wealth', 'asset-trade-republic-value', 'asset-type-value-RealEstate', 'asset-cash-value',
+			'asset-total-wealth', 'asset-trade-republic-value', 'asset-type-value-RealEstate',
 		]);
-		expect(await screen.findByText(/200,00/)).toBeInTheDocument();
-		expect(screen.getByTestId('asset-cash-value')).toHaveTextContent('50,00');
-		expect(within(screen.getByTestId('asset-type-row')).getByTestId('asset-type-value-Stock')).toBeInTheDocument();
-		expect(within(screen.getByTestId('asset-type-row')).queryByTestId('asset-type-value-RealEstate')).not.toBeInTheDocument();
+		expect(await within(screen.getByTestId('asset-trade-republic-value')).findByText('250,00 €')).toBeInTheDocument();
+		const assetTypeRow = screen.getByTestId('asset-type-row');
+		const cashCard = within(assetTypeRow).getByTestId('asset-cash-value');
+		expect(assetTypeRow.firstElementChild).toBe(cashCard);
+		expect(cashCard).toHaveTextContent('50,00');
+		expect(within(assetTypeRow).getByTestId('asset-type-value-Stock')).toBeInTheDocument();
+		expect(within(assetTypeRow).queryByTestId('asset-type-value-RealEstate')).not.toBeInTheDocument();
 	});
 
 	it.each(['click', 'Enter', ' '])('opens the Cash tab via %s without changing the asset filter', async (activation) => {
@@ -73,7 +76,6 @@ describe('AssetsRoute component', () => {
 		} });
 		const card = screen.getByRole('link', { name: /Cash/ });
 		expect(card).toHaveTextContent(/125,00/);
-		expect(card.parentElement?.lastElementChild).toBe(card);
 		await act(async () => {
 			if (activation === 'click') fireEvent.click(card);
 			else fireEvent.keyDown(card, { key: activation });

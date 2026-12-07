@@ -174,7 +174,7 @@
   <text x="600" y="1196" text-anchor="middle" class="small">SEC-Emittent per ISIN/CIK zuordnen, auch bei Namenswechsel</text>
   <text x="600" y="1210" text-anchor="middle" class="small">Ausgewiesene und bereinigte Ergebnisse getrennt bewerten</text>
   <text x="600" y="1224" text-anchor="middle" class="small">Fonds: Aufsicht · Leihe · Derivate getrennt prüfen</text>
-  <text x="600" y="1238" text-anchor="middle" class="small">BTC-Unterlagen: Bestätigung höchstens 3 Monate gültig</text>
+  <text x="600" y="1238" text-anchor="middle" class="small">Krypto: Anbieterstatus, MiCAR und Kundenvertrag getrennt prüfen</text>
 
   <text x="600" y="1252" text-anchor="middle" class="small">Operative Marge ggf. aus belegten Tabellenwerten berechnen</text>
   <path d="M600 1260 V1280" class="edge"/>
@@ -211,10 +211,11 @@
   <path d="M600 1390 V1420" class="edge"/>
   <rect x="430" y="1422" width="340" height="118" rx="14" class="warning"/>
   <text x="600" y="1453" text-anchor="middle" class="node-title">Restunsicherheit</text>
-  <text x="600" y="1475" text-anchor="middle" class="small">Fortführung: Liquiditätsausblick auswerten</text>
-  <text x="600" y="1494" text-anchor="middle" class="small">Bedingte regulatorische Exposition belegen</text>
-  <text x="600" y="1513" text-anchor="middle" class="small">ELTIF mit offenem NAV und belegtem Währungsrisiko</text>
-  <text x="600" y="1532" text-anchor="middle" class="small">Treasuries: Rang, Ausführung, Anlegerrecht offen</text>
+  <text x="600" y="1473" text-anchor="middle" class="small">Fortführung: Liquiditätsausblick auswerten</text>
+  <text x="600" y="1488" text-anchor="middle" class="small">Bedingte regulatorische Exposition belegen</text>
+  <text x="600" y="1503" text-anchor="middle" class="small">ELTIF mit offenem NAV und belegtem Währungsrisiko</text>
+  <text x="600" y="1518" text-anchor="middle" class="small">Treasuries: Rang, Ausführung, Anlegerrecht offen</text>
+  <text x="600" y="1533" text-anchor="middle" class="small">BTC-Vertragslücke: Bestätigung gilt 3 Monate</text>
 
   <path d="M790 1320 H980 V1420" class="edge"/>
   <text x="875" y="1307" class="edge-label">Datenlücke</text>

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { addRiskReviewContext, PrimaryRiskAssessmentCache, riskFingerprint, riskForModel, riskReviewInput, validateRiskAssessment,
-  type PrimaryRiskRecord } from './primaryRiskAssessment';
+  type PrimaryRiskRecord, type RiskCheck } from './primaryRiskAssessment';
 import type { AnalysisPosition } from './portfolioAnalysis';
 import type { InvestorContext } from './investorFacts';
 import type { RiskDocument, RiskDocumentSet } from './primaryRiskResearch';
@@ -55,10 +55,10 @@ it('shows measured pool shares for an open concentration check without claiming 
     flag: 'concentration', finding: 'no-risk', reason: 'Die zitierte aktuelle Verteilung stützt diese Einordnung.',
     documentIndex: 1, quote: 'Mining pool shares / Mining-Pool-Anteile (mempool.space, 7 Tage',
   }] });
-  expect(noRisk.checks.find(check => check.flag === 'concentration')?.finding).toBe('no-risk');
+  expect(noRisk.checks.find(check => check.flag === 'concentration')?.finding).toBe('unknown');
   expect(noRisk.checks.find(check => check.flag === 'concentration')?.reason).toContain('Foundry USA 30,0 %');
   expect(noRisk.gaps.some(gap => gap.startsWith('concentration:')
-    && gap.includes('nicht, wer die Hashing-Leistung tatsächlich kontrolliert'))).toBe(true);
+    && gap.includes('Hashing-Kontrolle'))).toBe(true);
   expect(noRisk.status).toBe('unknown');
 });
 
@@ -139,10 +139,21 @@ it('keeps German Trade Republic Bitcoin product legality open without matching c
   const record = validateRiskAssessment(position, set, null);
   const regulatory = record.checks.find(check => check.flag === 'regulatory');
   expect(regulatory).toMatchObject({ finding: 'unknown', documentIndex: null, quote: '' });
-  expect(regulatory?.reason).toContain('nicht die Zulässigkeit oder Billigung dieses Bitcoin-Produkts');
+  expect(regulatory?.reason).toContain('Die Ausführungsrichtlinie belegt den Anbieterstatus.');
   expect(regulatory?.reason).toContain('Geprüfte Restunsicherheit: Der Nutzer hat am');
   expect(regulatory?.reason).not.toContain('Im gespeicherten Anlegerkontext fehlen');
   expect(record.gaps.some(gap => gap.startsWith('regulatory:'))).toBe(true);
+  const proposedBlocker: { checks: RiskCheck[]; decisionBlocker: NonNullable<PrimaryRiskRecord['decisionBlocker']> } = {
+    checks: [{ flag: 'regulatory', finding: 'unknown', reason: 'BTC-Verwahrvertrag nicht verfügbar.', documentIndex: null, quote: '' }],
+    decisionBlocker: { flag: 'regulatory', reason: 'Ohne BTC-Verwahrvertrag ist die Rechtsposition ungeklärt.' },
+  };
+  expect(validateRiskAssessment(position, set, proposedBlocker).decisionBlocker).toBeUndefined();
+  expect(riskForModel({ ...record, decisionBlocker: { flag: 'regulatory', reason: proposedBlocker.decisionBlocker.reason } })
+    .decisionBlocker).toBeUndefined();
+  const expiredContext = { ...set, reviewContext: { ...set.reviewContext!,
+    bitcoinProductDocumentsReview: { status: 'not-available-at-trade-republic' as const, confirmedAt: '2025-01-01' } } };
+  expect(validateRiskAssessment(position, expiredContext, proposedBlocker).decisionBlocker)
+    .toMatchObject({ flag: 'regulatory' });
 
   const missingTaxResidence = { ...set };
   addRiskReviewContext(position, missingTaxResidence, { ...context, taxResidencies: [] });
@@ -183,9 +194,9 @@ it('keeps German Trade Republic Bitcoin product legality open without matching c
   }] });
   const unresolvedRegulation = sourcedReview.checks.find(check => check.flag === 'regulatory');
   expect(unresolvedRegulation).toMatchObject({ finding: 'unknown', documentIndex: null, quote: '' });
-  expect(unresolvedRegulation?.reason).toContain('Steuerbehandlung, nicht die Produktzulässigkeit');
+  expect(unresolvedRegulation?.reason).toContain('BMF und § 23 EStG betreffen die Steuerbehandlung.');
   expect(unresolvedRegulation?.reason).toContain('Geprüfte Restunsicherheit: Der Nutzer hat am');
-  expect(riskForModel(sourcedReview).rationale).toContain('exakt BTC zugeordneten Produkt- oder Vertragsunterlagen');
+  expect(riskForModel(sourcedReview).rationale).toContain('keine BTC-Vertragsunterlagen vorliegen');
 });
 
 it('recovers documented custody and liquidity risks when the model omits them', () => {

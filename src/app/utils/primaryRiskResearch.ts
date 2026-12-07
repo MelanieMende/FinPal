@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { AnalysisPosition, AnalysisSource } from './portfolioAnalysis';
-import { bitcoinMiCarSource, bitcoinMiningPoolSource, bitcoinPrimarySources, germanPrivateCryptoTaxSources,
+import { bitcoinMiCarSource, bitcoinMiningPoolSource, bitcoinPrimarySources, cryptoServiceProviderEvidence, cryptoServiceRuleEvidence, germanPrivateCryptoTaxSources,
   isBitcoinResearchPosition, knownResearchSources } from './portfolioResearch';
 import { TradeRepublicContractDocumentStore } from './tradeRepublicContractDocuments';
 import { TradeRepublicSessionRequiredError } from './tradeRepublicSession';
@@ -762,13 +762,16 @@ export class PrimaryRiskResearch {
   }
   cachedStatus(position: Pick<AnalysisPosition, 'isin' | 'type' | 'symbol'>, sources: AnalysisSource[]): { loadedAt: string | null; freshnessCheckedAt: string | null; needsRefresh: boolean } {
     const set = this.reuseCached(position, sources);
+    const requiredSources = isBitcoinResearchPosition(position)
+      ? [...bitcoinPrimarySources, ...germanPrivateCryptoTaxSources] : [];
     const present = sources.map(source => this.cache.get(source.url)).filter((document): document is RiskDocument => !!document);
     const loadedAt = present.length ? Math.min(...present.map(document => document.fetchedAt)) : NaN;
     // A legacy successful download is itself an actual source check.
     const checkedAt = set?.documents.length ? Math.min(...set.documents.map(document => document.freshnessCheckedAt ?? document.fetchedAt)) : NaN;
     return { loadedAt: Number.isFinite(loadedAt) ? new Date(loadedAt).toISOString() : null,
       freshnessCheckedAt: Number.isFinite(checkedAt) ? new Date(checkedAt).toISOString() : null,
-      needsRefresh: !Number.isFinite(checkedAt) || checkedAt > this.now() || this.now() - checkedAt >= DAY };
+      needsRefresh: !Number.isFinite(checkedAt) || checkedAt > this.now() || this.now() - checkedAt >= DAY
+        || requiredSources.some(source => !set?.documents.some(document => document.source.url === source.url)) };
   }
   publicationStatus(position: Pick<AnalysisPosition, 'isin' | 'type'>, sources: AnalysisSource[]) {
     const isin = position.isin.trim().toUpperCase();
@@ -1290,7 +1293,7 @@ export class PrimaryRiskResearch {
       const identity = tradeRepublicPolicy ? 'trade-republic-casp' : micarRegulation ? 'eu-micar'
         : bmfTaxLetter ? 'german-bmf-crypto-tax' : estgTaxLaw ? 'german-estg-23'
           : miningPoolSource ? 'bitcoin-mining-pools' : 'bitcoin-network';
-      const excerptVersion = miningPoolSource ? 1 : 3;
+      const excerptVersion = miningPoolSource ? 1 : tradeRepublicPolicy || micarRegulation ? 4 : 3;
       if (!forceRefresh && stored?.identity === identity && stored.excerptVersion === excerptVersion
         && this.now() - (stored.freshnessCheckedAt ?? stored.fetchedAt) < DAY && (stored.freshnessCheckedAt ?? stored.fetchedAt) <= this.now()) {
         documents.push(stored);
@@ -1304,24 +1307,25 @@ export class PrimaryRiskResearch {
         if (!response.ok || (response.url && response.url !== source.url)
           || (contentLength !== null && (!/^\d+$/.test(contentLength) || Number(contentLength) > 2_000_000)))
           throw new Error('Bitcoin documentation unavailable');
-        const data = Buffer.from(await response.arrayBuffer());
-        if (data.length > 2_000_000) throw new Error('Bitcoin documentation too large');
+        const data = await readResponseBuffer(response, 2_000_000);
         const fetchedAt = this.now();
         let plain = data.toString('utf8');
         if (!miningPoolSource && ((response.headers.get('content-type') ?? '').toLowerCase().includes('pdf')
           || source.url.toLowerCase().endsWith('.pdf'))) {
           const { PDFParse } = loadPdfParser();
-          const parser = new PDFParse({ data });
+          const parser = new PDFParse({ data: new Uint8Array(data) });
           try { plain = (await parser.getText()).text; }
           finally { await parser.destroy(); }
         }
-        const excerpt = miningPoolSource ? bitcoinMiningPoolExcerpt(data, fetchedAt) : riskExcerpt(plain, 'Crypto');
+        const legalText = tradeRepublicPolicy || micarRegulation ? decodeEntities(plain
+          .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ') : '';
+        const excerpt = miningPoolSource ? bitcoinMiningPoolExcerpt(data, fetchedAt)
+          : tradeRepublicPolicy ? cryptoServiceProviderEvidence.exec(legalText)?.[0]
+            : micarRegulation ? cryptoServiceRuleEvidence.exec(legalText)?.[0] : riskExcerpt(plain, 'Crypto');
         const evidence = `${plain}\n${excerpt}`;
-        const valid = tradeRepublicPolicy
-          ? /Trade Republic Bank GmbH/i.test(excerpt) && /licensed in Germany/i.test(excerpt) && /MiCAR/i.test(excerpt)
-          : micarRegulation
-            ? /(?:Verordnung|Regulation) \(EU\) 2023\/1114/i.test(evidence)
-              && /(?:Artikel|Article)\s+60\b/i.test(evidence) && /(?:Kreditinstitut|credit institution)/i.test(evidence)
+        const valid = tradeRepublicPolicy || micarRegulation
+          ? !!excerpt
             : bmfTaxLetter
               ? /Kryptowerte/i.test(evidence) && /ertragsteuerrechtlich(?:e|en) Behandlung/i.test(evidence)
               : estgTaxLaw

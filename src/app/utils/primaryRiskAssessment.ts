@@ -7,7 +7,7 @@ import { mentionsOnlyMissingOfficialNav } from './eltifValuation';
 import type { FundamentalRiskAssessment } from './robustForecastModel';
 import { SEC_CIK_BY_ISIN, treasuryAuctionUrl, treasuryGeneralUrl, type RiskDocument, type RiskDocumentSet } from './primaryRiskResearch';
 import { ASSET_RISK_POLICY_VERSION, isInsuranceStock, managementLiquidityOutlook, operatingLiquidityOutlook, workingCapitalLiquidityOutlook, riskChecksForPosition, riskMetricsForPosition, riskCheckLabels, riskEvidenceTerms, type RiskCheckName } from './assetRiskPolicy';
-import { bitcoinMiCarSource, bitcoinMiningPoolSource, germanPrivateCryptoTaxSources, isBitcoinResearchPosition } from './portfolioResearch';
+import { bitcoinMiCarSource, bitcoinMiningPoolSource, cryptoServiceProviderEvidence, cryptoServiceRuleEvidence, germanPrivateCryptoTaxSources, isBitcoinResearchPosition } from './portfolioResearch';
 import { currentBitcoinProductDocumentsReview, type InvestorContext } from './investorFacts';
 
 export function addRiskReviewContext(position: AnalysisPosition, set: RiskDocumentSet, context?: InvestorContext): void {
@@ -677,20 +677,17 @@ function qualifyBitcoinCheck(position: AnalysisPosition, check: RiskCheck, set: 
     const document = set.documents[documentIndex];
     if (document) {
       const summary = document.excerpt.split('\n', 1)[0];
-      if (!check.reason.startsWith(summary)) return check.finding === 'unknown'
-        ? { ...check, reason: summary, documentIndex: null, quote: '' }
-        : { ...check, reason: `${summary} ${check.reason.trim()}`.slice(0, 700) };
+      if (check.finding === 'unknown' || check.documentIndex === documentIndex)
+        return { ...check, finding: 'unknown', reason: summary, documentIndex: null, quote: '' };
     }
   }
   if (check.flag === 'regulatory' && check.finding !== 'risk') {
     const policy = set.documents.find(document => document.identity === 'trade-republic-casp'
         && document.source.url === 'https://assets.traderepublic.com/assets/files/EN_ExecutionPolicy.pdf');
-    const providerQuote = /Trade Republic Bank GmbH[\s\S]{0,220}?credit institution licensed in Germany and a crypto-asset services provider under Regulation \(EU\) 2023\/1114[\s\S]{0,80}?MiCAR/i.exec(policy?.excerpt ?? '')?.[0] ?? '';
+    const providerQuote = cryptoServiceProviderEvidence.exec(policy?.excerpt ?? '')?.[0] ?? '';
     const micarVerified = set.documents.some(document => document.identity === 'eu-micar'
         && document.source.url === bitcoinMiCarSource.url
-        && /(?:Verordnung|Regulation) \(EU\) 2023\/1114/i.test(document.excerpt)
-        && /(?:Artikel|Article)\s+60\b/i.test(document.excerpt)
-        && /(?:Kreditinstitut|credit institution)/i.test(document.excerpt));
+        && cryptoServiceRuleEvidence.test(document.excerpt));
     const taxSourcesVerified = set.documents.some(document => document.identity === 'german-bmf-crypto-tax'
         && document.source.url === germanPrivateCryptoTaxSources[0].url
         && /Kryptowerte/i.test(document.excerpt) && /ertragsteuerrechtlich(?:e|en) Behandlung/i.test(document.excerpt))
@@ -713,26 +710,28 @@ function qualifyBitcoinCheck(position: AnalysisPosition, check: RiskCheck, set: 
     const exactProductTerms = set.documents.some(document => document.identity === 'trade-republic-bitcoin-product'
         && /Bitcoin|\bBTC\b/i.test(document.excerpt)
         && /custody|Verwahrung|crypto-asset|Kryptowerte/i.test(document.excerpt));
-    const reviewedMissingProductDocuments = currentBitcoinProductDocumentsReview(set.reviewContext?.bitcoinProductDocumentsReview);
+    const reviewedMissingProductDocuments = !exactProductTerms && missingContext.length === 0
+      && currentBitcoinProductDocumentsReview(set.reviewContext?.bitcoinProductDocumentsReview);
     const evidence = [
         missingContext.length ? `Im gespeicherten Anlegerkontext fehlen: ${missingContext.join('; ')}.` : '',
-        exactProductTerms ? '' : directTradeRepublic && confirmedTradeRepublicCustody && germanTaxResidence && reviewedMissingProductDocuments
-          ? `Geprüfte Restunsicherheit: Der Nutzer hat am ${set.reviewContext!.bitcoinProductDocumentsReview!.confirmedAt.slice(0, 10)} bestätigt, dass bei Trade Republic aktuell keine exakt BTC zugeordneten Produkt- oder Vertragsunterlagen verfügbar sind. Die Bestätigung gilt drei Monate.`
+        exactProductTerms ? '' : reviewedMissingProductDocuments
+          ? `Geprüfte Restunsicherheit: Der Nutzer hat am ${set.reviewContext!.bitcoinProductDocumentsReview!.confirmedAt.slice(0, 10)} bestätigt, dass keine BTC-Vertragsunterlagen vorliegen (drei Monate gültig). Verwahrer und Transferrechte bleiben offen.`
           : directTradeRepublic && confirmedTradeRepublicCustody && germanTaxResidence
             ? 'Bestätigung erforderlich: Das Fehlen exakt BTC zugeordneter Produkt- oder Vertragsunterlagen bei Trade Republic wurde nicht innerhalb der letzten drei Monate bestätigt.'
           : 'Die passenden BTC-Produktunterlagen bitte aus dem Trade-Republic-Kundenbereich ergänzen.',
         policy && validQuote(providerQuote, policy)
-          ? 'Die Ausführungsrichtlinie belegt den Anbieterstatus, nicht die Zulässigkeit oder Billigung dieses Bitcoin-Produkts.'
+          ? 'Die Ausführungsrichtlinie belegt den Anbieterstatus.'
           : 'Ein aktueller Beleg zum Anbieterstatus fehlt.',
         micarVerified
-          ? 'Der MiCAR-Text belegt den EU-Diensterahmen, nicht die konkrete Kundenvereinbarung.'
-          : 'Der aktuelle EU-MiCAR-Primärtext konnte nicht verifiziert werden.',
+          ? 'Art. 60 MiCAR regelt die Anzeige von Kryptowerte-Dienstleistungen durch Kreditinstitute.'
+          : 'Art. 60 MiCAR konnte nicht aus der Primärquelle abgerufen oder verifiziert werden.',
         taxSourcesVerified
-          ? 'BMF und § 23 EStG betreffen die Steuerbehandlung, nicht die Produktzulässigkeit.'
+          ? 'BMF und § 23 EStG betreffen die Steuerbehandlung.'
           : 'Mindestens eine aktuelle deutsche Steuer-Primärquelle fehlt.',
     ].filter(Boolean).join(' ');
     const reviewState = evidence.startsWith('Geprüfte Restunsicherheit:') ? '' : 'Prüfung erforderlich: ';
-    return { ...check, finding: 'unknown', reason: `${reviewState}${evidence}`.slice(0, 700), documentIndex: null, quote: '' };
+    return { ...check, finding: 'unknown', reason: `${reviewState}${evidence}`.slice(0, 700), documentIndex: null, quote: '',
+      ...(reviewedMissingProductDocuments ? { reviewedResidual: true } : {}) };
   }
   if (check.finding !== 'unknown') return check;
   if (check.flag === 'identity') {
@@ -997,7 +996,7 @@ function qualifyMcdRegulatoryRisk(position: AnalysisPosition, check: RiskCheck, 
 }
 export function riskFingerprint(position: AnalysisPosition, set: RiskDocumentSet): string {
   return createHash('sha256').update(JSON.stringify({ policy: RISK_POLICY, isin: riskInstrumentId(position),
-    type: position.type, decisionBlockerVersion: 1, ...(position.type === 'Stock' ? { stockEvidenceVersion: 5 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
+    type: position.type, decisionBlockerVersion: 1, ...(isBitcoinResearchPosition(position) ? { bitcoinEvidenceVersion: 2 } : {}), ...(position.type === 'Stock' ? { stockEvidenceVersion: 5 } : {}), ...(position.isin.trim().toUpperCase() === 'US5801351017' ? { mcdReviewVersion: 2 } : {}),
     ...(set.documents.some(document => mappedSecIssuerCik(position, document)) ? { mappedSecIssuerReviewVersion: 1 } : {}),
     ...(position.isin.trim().toUpperCase() === 'DE0008430026' ? { munichReviewVersion: 4 } : {}),
     ...(position.isin.trim().toUpperCase() === 'US84615Q1031' ? { spaceXReviewVersion: 5 } : {}),
@@ -1059,7 +1058,8 @@ export function validateRiskAssessment(position: AnalysisPosition, set: RiskDocu
   });
   const proposedBlocker = value.decisionBlocker && typeof value.decisionBlocker === 'object'
     ? value.decisionBlocker as { flag?: unknown; reason?: unknown } : null;
-  const blockerCheck = checks.find(check => check.flag === proposedBlocker?.flag && check.finding === 'unknown');
+  const blockerCheck = checks.find(check => check.flag === proposedBlocker?.flag && check.finding === 'unknown'
+    && !(check.reviewedResidual && check.documentIndex === null));
   const originalBlockerChecks = input.filter(item => item && typeof item === 'object' && (item as RiskCheck).flag === proposedBlocker?.flag);
   const decisionBlocker = blockerCheck && originalBlockerChecks.length === 1
     && (originalBlockerChecks[0] as RiskCheck).finding === 'unknown'
@@ -1132,11 +1132,13 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     (check.flag === 'protocol'
       && /strukturell/i.test(check.reason)
       && /(?:Konsens|Fork|Governance|Protokoll)/i.test(check.reason))
-    || (check.flag === 'custody'
-      && /Trade Republic.*(?:nutzerbestätigt|user.confirmed)/i.test(check.reason)
-      && /strukturell/i.test(check.reason))
-    || (check.flag === 'liquidity'
-      && /strukturell/i.test(check.reason))
+    || (check.flag === 'custody' && (
+      (/Trade Republic.*(?:nutzerbestätigt|user.confirmed)/i.test(check.reason) && /strukturell/i.test(check.reason))
+      || (check.documentIndex !== null && /^https:\/\/bitcoin\.org\/en\/(?:secure-your-wallet|you-need-to-know)$/.test(record.sources[check.documentIndex]?.url ?? '')
+        && /third party controls your keys|custodian.s own security, solvency, and policies/i.test(check.quote))))
+    || (check.flag === 'liquidity' && (/strukturell/i.test(check.reason)
+      || (check.documentIndex !== null && record.sources[check.documentIndex]?.url === 'https://bitcoin.org/en/you-need-to-know'
+        && /sometimes illiquid markets/i.test(check.quote))))
   );
   const isPublicBrokerKid = (source: AnalysisSource | undefined) =>
     source?.url === `https://assets.traderepublic.com/files/kids/PRIIPSEU_${record.isin}_de_DE.pdf`;
@@ -1222,8 +1224,6 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
     && ['net-income', 'operating-margin', 'cash'].every(name => record.metrics.some(metric => metric.name === name))
     && record.sources.some(source => /\/L[HG]-QR-20\d{2}-[1-3]-e\.pdf$/i.test(source.url))
     && record.sources.some(source => /\/LH-AR-20\d{2}-e\.pdf$/i.test(source.url));
-  const reviewedBitcoinMiCarSource = record.sources.some(source => source.url === bitcoinMiCarSource.url)
-    || record.gaps.some(gap => gap.startsWith('EU-') && gap.includes(bitcoinMiCarSource.url) && gap.includes('konnte nicht aktuell geladen oder validiert werden'));
   const reviewedBitcoinUncertainty = record.isin === 'BTC' && record.status === 'unknown'
     && materialRisks.length === 0 && record.checks.length === 6
     && record.checks.every(check => (check.flag === 'identity' && check.finding === 'no-risk')
@@ -1239,12 +1239,11 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
       && /Mining pool shares.*7 Tage/i.test(check.reason)
       && /Hashing-Kontrolle bleibt offen/i.test(check.reason))
     && record.checks.some(check => check.flag === 'regulatory' && check.finding === 'unknown'
-      && /Geprüfte Restunsicherheit: Der Nutzer hat am \d{4}-\d{2}-\d{2} bestätigt/.test(check.reason))
+      && (check.reviewedResidual || /^Geprüfte Restunsicherheit: Der Nutzer hat am \d{4}-\d{2}-\d{2} bestätigt/.test(check.reason)))
     && ['https://bitcoin.org/en/how-it-works', 'https://developer.bitcoin.org/devguide/block_chain.html',
       'https://bitcoin.org/en/secure-your-wallet', 'https://bitcoin.org/en/you-need-to-know',
       ...germanPrivateCryptoTaxSources.map(source => source.url)]
-      .every(url => record.sources.some(source => source.url === url))
-    && reviewedBitcoinMiCarSource;
+      .every(url => record.sources.some(source => source.url === url));
   const isValuationOrCurrency = (flag: RiskCheckName) => flag === 'valuation' || flag === 'currency';
   const reviewedApolloUncertainty = record.isin === 'LU3170240538' && record.status === 'unknown'
     && record.checks.length === 8
@@ -1263,7 +1262,8 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
   const productTerms = reviewedApolloUncertainty ? eltifProductTerms({ isin: record.isin, type: 'Fund' }) : null;
   const proposedBlocker = record.decisionBlocker;
   const decisionBlocker = proposedBlocker && record.checks.some(check =>
-    check.flag === proposedBlocker.flag && check.finding === 'unknown' && (!isReviewedApolloField(check)
+    check.flag === proposedBlocker.flag && check.finding === 'unknown' && !(check.reviewedResidual && check.documentIndex === null)
+    && (!isReviewedApolloField(check)
       || (check.flag === 'valuation' && !mentionsOnlyMissingOfficialNav(proposedBlocker.reason))))
     ? proposedBlocker : undefined;
   const shorten = (value: string, limit: number) => {
@@ -1286,7 +1286,7 @@ export function riskForModel(record: PrimaryRiskRecord): FundamentalRiskAssessme
   const details = record.sources.length ? record.checks.map(check => {
     const reason = check.flag === 'currency' && isReviewedApolloField(check) && productTerms?.currencyHedged === false
       ? `Die ${productTerms.shareClassCurrency}-Anteilsklasse ${productTerms.shareClass} ist nicht währungsgesichert. Die aktuelle Währungsverteilung der Anlagen und der Umfang möglicher Absicherungen auf Teilfondsebene sind offen.`
-      : check.reason;
+      : check.reviewedResidual ? check.reason.replace(/^Geprüfte Restunsicherheit: /, '') : check.reason;
     return `${check.flag === 'identity' && record.checks.some(item => item.flag === 'protocol') ? 'Netzwerk und Coin' : riskCheckLabels[check.flag]}: ${check.notApplicable ? 'nicht anwendbar' : (isReviewedApolloField(check) || reviewedBitcoinConcentration(check) || check.reviewedResidual) ? 'geprüfte Restunsicherheit' : findings[check.finding]} (${shorten(reason, 400)})`;
   }) : [];
   const metrics = record.metrics.map(metric =>

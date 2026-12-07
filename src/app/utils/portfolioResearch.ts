@@ -108,9 +108,12 @@ export const bitcoinMiningPoolSource = {
 } as const;
 
 export const bitcoinMiCarSource = {
-  title: 'EUR-Lex: Verordnung (EU) 2023/1114 (MiCAR), deutsche Fassung',
-  url: 'https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:02023R1114-20241230',
+  title: 'ESMA: MiCAR, Artikel 60 (Kryptowerte-Dienstleistungen von Finanzunternehmen)',
+  url: 'https://www.esma.europa.eu/publications-and-data/interactive-single-rulebook/mica/article-60-provision-crypto-asset-services',
 } as const;
+
+export const cryptoServiceProviderEvidence = /Trade Republic Bank GmbH[\s\S]{0,250}?credit institution licensed in Germany and a crypto-asset services provider under Regulation \(EU\) 2023\/1114[\s\S]{0,120}?MiCAR/i;
+export const cryptoServiceRuleEvidence = /(?:Artikel|Article)\s+60\b[\s\S]{0,1400}?(?:Kreditinstitut|credit institution)[^.!?]{0,350}[.!?]?/i;
 
 export const bitcoinPrimarySources = [
   { title: 'Bitcoin.org: Funktionsweise des Bitcoin-Netzwerks', url: 'https://bitcoin.org/en/how-it-works' },

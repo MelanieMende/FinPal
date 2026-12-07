@@ -7,6 +7,7 @@ import type { AnalysisPosition } from './portfolioAnalysis';
 import { PrimaryRiskResearch, riskExcerpt } from './primaryRiskResearch';
 import { validateRiskAssessment } from './primaryRiskAssessment';
 import { TradeRepublicSessionRequiredError } from './tradeRepublicSession';
+import { bitcoinMiCarSource } from './portfolioResearch';
 
 it('matches a public Trade Republic KID to its ISIN without requesting a broker session', async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-public-kid-'));
@@ -443,7 +444,7 @@ it('loads and persists Bitcoin network documentation without requiring an ISIN o
     <p>Bitcoin wallets use a private key. When a third party controls your keys, you rely on their security.</p>
     <p>Bitcoin price is volatile, with sometimes illiquid markets. Government taxes and regulations apply.</p></html>`;
   const policy = `Trade Republic Bank GmbH is a credit institution licensed in Germany and a crypto-asset services provider under Regulation (EU) 2023/1114 on Markets in Crypto-Assets (MiCAR). Trade Republic executes orders in Crypto-Assets.`;
-  const micar = '<html><p>Verordnung (EU) 2023/1114. Artikel 60: Kreditinstitute dürfen Kryptowerte-Dienstleistungen nach vorheriger Anzeige erbringen.</p></html>';
+  const micar = '<html><h1>Article 60 Provision of crypto-asset services by certain financial entities</h1><p>A <em>credit institution</em> may provide crypto-asset services if it notifies the competent authority.</p></html>';
   const bmf = '<html><h1>Einzelfragen zur ertragsteuerrechtlichen Behandlung bestimmter Kryptowerte</h1><p>BMF-Schreiben vom 06.03.2025.</p></html>';
   const estg = '<html><h1>§ 23 EStG</h1><p>Private Veräußerungsgeschäfte mit anderen Wirtschaftsgütern.</p></html>';
   const miningPools = { blockCount: 100, pools: [
@@ -451,7 +452,7 @@ it('loads and persists Bitcoin network documentation without requiring an ISIN o
   ] };
   const sourceBody = (url: string) => url.includes('/mining/pools/1w') ? JSON.stringify(miningPools)
     : url.includes('EN_ExecutionPolicy.pdf') ? policy
-      : url.includes('eur-lex.europa.eu') ? micar
+      : url === bitcoinMiCarSource.url ? micar
         : url.includes('bundesfinanzministerium.de') ? bmf
           : url.includes('gesetze-im-internet.de') ? estg : body;
   const fetcher = jest.fn(async (url: string) => new Response(sourceBody(url),
@@ -469,7 +470,7 @@ it('loads and persists Bitcoin network documentation without requiring an ISIN o
     expect(first.documents.every(document => document.period === null)).toBe(true);
     expect(first.documents.filter(document => document.identity === 'bitcoin-network')).toHaveLength(4);
     expect(first.documents.find(document => document.identity === 'trade-republic-casp')?.excerpt).toContain('licensed in Germany');
-    expect(first.documents.find(document => document.identity === 'eu-micar')?.excerpt).toContain('Artikel 60');
+    expect(first.documents.find(document => document.identity === 'eu-micar')?.excerpt).toContain('credit institution');
     expect(first.documents.find(document => document.identity === 'german-bmf-crypto-tax')?.excerpt).toContain('Kryptowerte');
     expect(first.documents.find(document => document.identity === 'german-estg-23')?.excerpt).toContain('§ 23');
     expect(first.documents.find(document => document.identity === 'bitcoin-mining-pools')?.excerpt)
@@ -504,7 +505,7 @@ it('loads and persists Bitcoin network documentation without requiring an ISIN o
     expect(partial.documents.filter(document => document.identity === 'bitcoin-network')).toHaveLength(4);
     expect(partial.gaps).toEqual(['Trade-Republic-Ausführungsrichtlinie konnte nicht aktuell geladen oder validiert werden: https://assets.traderepublic.com/assets/files/EN_ExecutionPolicy.pdf']);
     const micarPendingFetcher = jest.fn(async (url: string) => {
-      const pending = url.includes('eur-lex.europa.eu');
+      const pending = url === bitcoinMiCarSource.url;
       return new Response(pending ? 'The request has been accepted for processing.' : sourceBody(url), {
         status: pending ? 202 : 200,
         headers: { 'content-type': url.includes('/mining/pools/1w') ? 'application/json'
@@ -516,7 +517,7 @@ it('loads and persists Bitcoin network documentation without requiring an ISIN o
     expect(micarUnavailable.discoveryChecked).toBe(false);
     expect(micarUnavailable.documents.some(document => document.identity === 'eu-micar')).toBe(false);
     expect(micarUnavailable.gaps).toContain(
-      'EU-MiCAR-Primärtext konnte nicht aktuell geladen oder validiert werden: https://eur-lex.europa.eu/legal-content/DE/TXT/?uri=CELEX:02023R1114-20241230');
+      `EU-MiCAR-Primärtext konnte nicht aktuell geladen oder validiert werden: ${bitcoinMiCarSource.url}`);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
 
@@ -545,7 +546,7 @@ it('adds locally stored Trade Republic crypto terms to Bitcoin research', async 
     const fetcher = jest.fn(async (url: string) => {
       const body = url.includes('/mining/pools/1w') ? bodies.pools
         : url.includes('EN_ExecutionPolicy.pdf') ? bodies.policy
-          : url.includes('eur-lex.europa.eu') ? bodies.micar
+          : url === bitcoinMiCarSource.url ? bodies.micar
             : url.includes('bundesfinanzministerium.de') ? bodies.bmf
               : url.includes('gesetze-im-internet.de') ? bodies.estg : bodies.bitcoin;
       return new Response(body, { headers: { 'content-type': url.includes('/mining/pools/1w') ? 'application/json' : 'text/html' } });

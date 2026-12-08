@@ -1,7 +1,8 @@
 import type { AnalysisSource, AssetRecommendation, NewAssetRecommendation, PortfolioAnalysisRequest, PortfolioAnalysisResult } from './portfolioAnalysis';
-import { allocationCandidateKey, buildPortfolioAllocation, type PortfolioAllocation } from './portfolioAllocation';
+import { allocationCandidateKey, bitcoinLimitWarning, buildPortfolioAllocation, type PortfolioAllocation } from './portfolioAllocation';
 import { isEltif } from './eltifValuation';
 import { protectedCashEUR } from './decisionProfile';
+import { isBitcoinResearchPosition } from './portfolioResearch';
 
 export interface ReturnForecast {
   key: string;
@@ -168,21 +169,26 @@ export function forecastInputSchema(sourceCount: number) {
 export const forecastResearchInstructions = ' Für eine mathematische 12-Monats-Optimierung suche pro Asset veröffentlichte erwartete Kursziele (nicht bloß Bull-Case oder historische Höchstkurse), mit Urheber, Veröffentlichungsdatum, explizitem Zieltermin, Kurswährung und Preiseinheit. Zusätzlich eine belegte annualisierte historische Volatilität mit Datenstichtag und mindestens 180 Tagen Beobachtungsfenster suchen. Keine erwarteten Renditen, Risikozahlen, Wahrscheinlichkeiten oder Korrelationen erfinden. Fehlen veröffentlichte numerische Erwartungen oder Risikodaten, explizit fehlend lassen. Unterschiedliche Horizonte nicht interpolieren oder extrapolieren. Prognosen sind keine sicheren Preise. Für neue Kandidaten aktuellen Referenzkurs mit Währung und Kursdatum belegen.';
 export const forecastAnalysisInstructions = ' Die lokale Berechnung verwendet jetzt 12-Monats-Erwartungen und Risiko, keine festen Kategorie-Zielgewichte. marketForecasts sind von FinPal bereits validierte Eingaben: bei Aktien aus strukturiertem Analystenkonsens und historischen Tageskursen, bei Kryptowährungen aus einer transparenten lokalen Bootstrap-Modellprognose mit starker Schrumpfung gegen 0 %, bei passenden ETFs aus bereinigter Historie und bei der exakt identifizierten US-Staatsanleihe aus Clean Price, Kupon, Treasury-Zinskurve und USD/EUR-Szenarien. Das Anleihemodell liefert eine Gesamtrendite inklusive Kupon; targetPrice ist dort ein modellierter Clean Price in Prozent des Nennwerts, kein veröffentlichtes Kursziel. Kupons nicht nochmals addieren. Übernimm marketForecasts unverändert, kennzeichne die unterschiedliche Methodik und erfinde keine Ersatzwerte. Liefere zusätzliche optimizationInputs nur aus der Recherche: key ist die gehaltene Asset-ID als String, für neue Kandidaten new: plus ISIN (sonst Ticker, sonst Name), getrimmt und großgeschrieben. publishedAt/targetDate sowie Volatilitätsstichtag und Beobachtungsfenster müssen belegt sein. targetPrice muss ein veröffentlichtes erwartetes 12-Monats-Kursziel in derselben Währung und Preiseinheit wie der aktuelle Originalkurs sein; keine Umrechnung ohne Daten, keine optimistischen Szenarioziele als Erwartungswert. annualVolatilityPercent ist belegte annualisierte historische Volatilität in Prozent, keine eigene Risikoeinstufung. forecastSourceIndexes/volatilitySourceIndexes verweisen auf die jeweiligen Belege. Fehlt eine benötigte Zahl, dieses Asset in optimizationInputs weglassen und die konkrete Lücke erklären. Die Zahlen werden aus Quellen extrahiert, nicht von dir geschätzt. Prognose- und Risikodaten werden lokal geprüft. Positionen ohne vollständige Eingaben werden unverändert eingefroren und erhalten keinen Handelsbetrag; vollständig belegte Positionen dürfen gemeinsam als strenges Teilportfolio optimiert werden. Ohne mindestens eine vollständig belegte Position bleibt der gesamte Plan blockiert. Quellen und Eingaben bei correction beibehalten; eine fehlende Grundlage niemals passend zur gewünschten Aktion erfinden. correction.allocationPlan enthält die anschließend lokal optimierten Gewichte/Beträge, an die Aktionen und Begründungen anzupassen sind. Halten/Prüfen darf einen Trade nur wegen konkret belegter Markt-, Steuer-, Kosten- oder Handelshindernisse zurückstellen, nicht weil die erste Antwort noch keinen Plan hatte.';
 
-/** Euclidean projection onto personal bounds and the available investment budget. */
-function project(v: number[], lower: number[], upper: number[], budget: number, center?: number[], penalty?: number[]): number[] {
-  const at = (shift: number) => v.map((n, i) => {
-    const delta = n - shift - (center?.[i] ?? 0);
-    const soft = Math.sign(delta) * Math.max(0, Math.abs(delta) - (penalty?.[i] ?? 0));
-    return Math.max(lower[i], Math.min(upper[i], (center?.[i] ?? 0) + soft));
-  });
-  const first = at(0);
-  if (first.reduce((s, n) => s + n, 0) <= budget) return first;
-  let lo = 0, hi = Math.max(1, ...v.map((n, i) => n - lower[i] + (penalty?.[i] ?? 0)));
+function budgetShift(at: (shift: number) => number[], budget: number, maximumShift: number): number {
+  if (at(0).reduce((sum, weight) => sum + weight, 0) <= budget) return 0;
+  let lo = 0, hi = maximumShift;
   for (let k = 0; k < 60; k++) {
     const mid = (lo + hi) / 2;
     if (at(mid).reduce((s, n) => s + n, 0) > budget) lo = mid; else hi = mid;
   }
-  return at(hi);
+  return hi;
+}
+
+/** Project onto position bounds, the shared budget and an optional cap on a subset. */
+function project(v: number[], lower: number[], upper: number[], budget: number,
+  group?: { members: boolean[]; budget: number }): number[] {
+  const maximumShift = Math.max(1, ...v.map((value, i) => value - lower[i]));
+  const weight = (i: number, shift: number) => Math.max(lower[i], Math.min(upper[i], v[i] - shift));
+  const groupShift = group ? budgetShift(shift => v.map((_value, i) => group.members[i] ? weight(i, shift) : 0),
+    group.budget, maximumShift) : 0;
+  // The group uses its own shift until the shared budget imposes a larger one.
+  const at = (shift: number) => v.map((_value, i) => weight(i, group?.members[i] ? Math.max(shift, groupShift) : shift));
+  return at(budgetShift(at, budget, maximumShift));
 }
 
 export function buildForecastAllocation(request: PortfolioAnalysisRequest, forecasts: ReturnForecast[] = [], candidates: NewAssetRecommendation[] = [],
@@ -326,6 +332,14 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
   const upper = inputs.map((_p, i) => frozen[i] ? lower[i] : Math.min((targets[i]?.maxPercent ?? 100) / 100 * net,
     constraints?.noIncreaseKeys?.has(base.positions[i].key) ? current[i] : 1));
   if (lower.some((value, i) => value > upper[i] + 1e-10)) return block('Eine bestätigte Mindestgewichtung widerspricht der Nebenbedingung, eine belegte Konzentrationsposition nicht weiter aufzustocken. Bitte Zielband oder Konzentrationsentscheidung prüfen.');
+  const bitcoinCap = request.profile.decisionDetails?.bitcoinMaxWeightPercent;
+  const bitcoin = inputs.map(isBitcoinResearchPosition);
+  const bitcoinTotal = (weights: number[]) => weights.reduce((sum, value, i) => sum + (bitcoin[i] ? value : 0), 0);
+  const frozenBitcoin = bitcoinTotal(lower.map((value, i) => frozen[i] ? value : 0));
+  const cap = bitcoinCap === undefined || !bitcoin.some(Boolean) ? undefined
+    : { members: bitcoin, budget: Math.max(frozenBitcoin, bitcoinCap / 100 * net) };
+  if (cap && bitcoinTotal(lower) > cap.budget + 1e-10)
+    return block('Die Bitcoin-Obergrenze und die Mindestgewichte beziehungsweise feststehenden Bitcoin-Positionen sind nicht gemeinsam erreichbar. Bitte Zielvorgaben prüfen.');
   const fixedMinimum = lower.reduce((s, n) => s + n, 0);
   if (fixedMinimum > net - cashFloor + 1e-10) return block('Bestätigte Mindestgewichte oder bestehende Einzelanalyse-Szenarien sind mit Gebührenreserve und geschützter Liquidität nicht finanzierbar.');
   const budget = net - cashFloor;
@@ -335,11 +349,11 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
   const variance = (x: number[]) => { const product = gradientRisk(x); return Math.max(0, x.reduce((sum, n, i) => sum + n * product[i], 0)); };
   const risk = (x: number[]) => Math.sqrt(variance(x));
   const utility = (x: number[], fees: number) => x.reduce((sum, n, i) => sum + n * mu[i], 0) - fees / total - lambda / 2 * variance(x);
-  let x = project(current, lower, upper, budget);
+  let x = project(current, lower, upper, budget, cap);
   const step = 1 / Math.max(1e-8, lambda * Math.max(...covariance.map(row => row.reduce((sum, value) => sum + Math.abs(value), 0))));
   for (let iteration = 0; iteration < 10000; iteration++) {
     const r = gradientRisk(x);
-    const next = project(x.map((n, i) => n + step * (mu[i] - lambda * r[i])), lower, upper, budget);
+    const next = project(x.map((n, i) => n + step * (mu[i] - lambda * r[i])), lower, upper, budget, cap);
     info.iterations = iteration + 1;
     const change = Math.max(0, ...x.map((n, i) => Math.abs(n - next[i])));
     x = next;
@@ -373,8 +387,8 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
     if (unresolvedReasons[i] && !sales.has(p.key)) {
       p.source = 'forecast-optimization';
       p.action = 'Prüfen'; p.amountEUR = null; p.targetValueEUR = p.currentValueEUR;
-      p.projectedWeightPercent = p.targetWeight?.percent ?? p.currentWeightPercent;
-      p.reason = `${unresolvedReasons[i]} Position in der Teilportfolio-Optimierung unverändert eingefroren.`;
+      p.targetWeight = null;
+      p.reason = `${unresolvedReasons[i]} Für diese Position berechnet die Teilportfolio-Optimierung keinen Handel und kein Zielgewicht.`;
       return;
     }
     if (targets[i]) p.targetWeight = { percent: p.targetWeight!.percent, minPercent: targets[i]!.minPercent, maxPercent: targets[i]!.maxPercent };
@@ -388,6 +402,8 @@ function calculateForecastAllocation(request: PortfolioAnalysisRequest, forecast
     && (p.projectedWeightPercent < targets[i]!.minPercent - tolerance || p.projectedWeightPercent > targets[i]!.maxPercent + tolerance))) {
     return block('Die bestätigten Bandbreiten sind nach Gebühren, Mindestbeträgen und Rundung nicht erreichbar. Keine umsetzbare optimierte Umschichtung.');
   }
+  if (bitcoinCap !== undefined && bitcoinTotal(after) > bitcoinCap / 100 * (1 - executed.feesEUR / total) + 1e-10)
+    plan.warnings.push(bitcoinLimitWarning);
   return { ...executed, method: plan.method, optimization: info, assumptions: plan.assumptions,
     warnings: [...plan.warnings, 'Steuern, Spreads, Ausschüttungen und unbekannte externe Vermögenswerte sind nicht im Optimierungsziel enthalten.'],
   };

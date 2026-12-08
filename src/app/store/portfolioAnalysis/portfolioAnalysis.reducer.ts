@@ -185,7 +185,8 @@ export const refreshPortfolioResearch = createAsyncThunk<
   } catch (error) {
     const channel = evaluation ? 'portfolio-ai:evaluate-research' : 'portfolio-ai:refresh-research';
     if (error instanceof Error && error.message.includes(`No handler registered for '${channel}'`)) return rejectWithValue(restartMessage);
-    return rejectWithValue(error instanceof Error ? error.message : 'Die Online-Recherche konnte nicht aktualisiert werden.');
+    const message = error instanceof Error ? error.message : 'Die Online-Recherche konnte nicht aktualisiert werden.';
+    return rejectWithValue(message.replace(`Error invoking remote method '${channel}': Error: `, ''));
   } finally { unsubscribe?.(); }
 }, { condition: (_asset, { getState }) => !getState().portfolioAnalysis.progress });
 

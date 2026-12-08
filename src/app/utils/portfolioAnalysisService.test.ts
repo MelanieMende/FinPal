@@ -20,6 +20,7 @@ import { PortfolioResearchCache, RESEARCH_POLICY } from './portfolioResearchCach
 import { buildResearchSecurities } from './portfolioResearch';
 import { RISK_REVIEW_DEFERRED_RATIONALE } from './analysisMessages';
 import { buildOpenOrderAssets } from './openOrderAnalysis';
+import * as onlineSourceVersion from './onlineSourceVersion';
 
 jest.mock('electron', () => ({ safeStorage: {
   isEncryptionAvailable: jest.fn(() => true),
@@ -38,6 +39,12 @@ const research = { status: 'completed', output: [
   { type: 'web_search_call', status: 'completed' },
   { type: 'message', content: [{ type: 'output_text', text: 'Recherche', annotations: [{ type: 'url_citation', title: 'Emittent', url: 'https://example.com/report' }] }] },
 ] };
+function semanticResponse(text = 'Recherche', url = 'https://example.com/report', relevance = 'RELEVANT', title = 'Emittent') {
+  return new Response(JSON.stringify({ ...research, output: [research.output[0],
+    { type: 'message', content: [{ ...research.output[1].content![0], text: `${relevance}\n${text}`,
+      annotations: [{ type: 'url_citation', title, url }] }] },
+  ] }));
+}
 const structured = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(report) }] }] };
 const apiResponsesWithUnavailableDocuments = (...responses: Response[]) => {
   const queue = [...responses];
@@ -361,9 +368,10 @@ it('refreshes only the selected asset research and keeps the existing analysis r
   expect(onlineProvider).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: 1 }), { forceRefresh: true });
   expect(refreshed.recommendations[0].rationale).toBe(original.recommendations[0].rationale);
   expect(refreshed.recommendations[0].sourceIndexes).toEqual(original.recommendations[0].sourceIndexes);
-  expect(refreshed.sources).toContainEqual(newResearch.sources[0]);
+  expect(refreshed.sources).toEqual(original.sources);
+  expect(service.getResearchStatus(request.positions)[0].sources).toEqual(newResearch.sources);
   expect(service.getResearchStatus(request.positions)[0].fetchedAt).not.toBe(previousResearchTime);
-  expect(new PortfolioAnalysisService(dir, jest.fn()).getLastResult()?.report.sources).toContainEqual(newResearch.sources[0]);
+  expect(new PortfolioAnalysisService(dir, jest.fn()).getLastResult()?.report.sources).toEqual(original.sources);
 });
 
 it('refreshes research for a newly held asset absent from the saved analysis', async () => {
@@ -379,7 +387,7 @@ it('refreshes research for a newly held asset absent from the saved analysis', a
   expect(refreshed.recommendations).toEqual(original.recommendations);
   expect(service.getResearchStatus([addedAsset])[0].fetchedAt).not.toBeNull();
   expect(service.getResearchStatus([addedAsset])[0]).toMatchObject({ text: 'Recherche', sources: [{ title: 'Neue Quelle', url: 'https://example.com/new-holding' }] });
-  expect(service.getLastResult()?.report.sources).toContainEqual({ title: 'Neue Quelle', url: 'https://example.com/new-holding' });
+  expect(service.getLastResult()?.report.sources).toEqual(original.sources);
 });
 
 it('refreshes missing or stale startup research, reuses current data and retains old results on failure', async () => {
@@ -608,7 +616,7 @@ it('evaluates current search results manually before the first portfolio analysi
     assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed', text: 'Deterministische Suche',
     sources: [{ title: 'Aktuelle Meldung', url: 'https://example.com/report' }],
   });
-  const fetcher = jest.fn(async () => new Response(JSON.stringify(research)));
+  const fetcher = jest.fn(async () => semanticResponse());
   const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, onlineProvider);
   service.saveKey('sk-testOnlyNotARealKey');
   await service.refreshOnlineResearch(asset, undefined, true);
@@ -621,6 +629,76 @@ it('evaluates current search results manually before the first portfolio analysi
   const restarted = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, onlineProvider);
   expect((await restarted.evaluateOnlineResearch(asset, { provider: 'api' })).status.evaluation).toEqual(evaluated.status.evaluation);
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('matches a syndicated news hit to its original article and publishes partial findings', async () => {
+  const asset = request.positions[0];
+  const headline = 'Unternehmen aktualisiert seinen Ausblick';
+  const copy = { title: `Verlag: ${headline} (2026-12-08T11:00:00.000Z)`, url: 'https://example.com/news/copy' };
+  const original = 'https://publisher.example/news/outlook';
+  const unavailable = { title: 'Artikel hinter einer Zugangsschranke', url: 'https://example.com/closed' };
+  const generated = { title: 'Website: Historische Kurse (Link ungeprüft)', url: 'https://example.com/listing' };
+  const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const { searchResults: [source] } = JSON.parse(JSON.parse(String(options?.body)).input[0].content);
+    return source.url === copy.url
+      ? semanticResponse('Belegter Ausblick', original, '**RELEVANT**', `${headline} | Verlag`)
+      : semanticResponse('Artikeltext war nicht zugänglich.', unavailable.url, 'NICHT_PRÜFBAR');
+  });
+  const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+    text: 'Suche', sources: [generated, copy, unavailable] });
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+  service.saveKey('sk-testOnlyNotARealKey');
+  await service.refreshOnlineResearch(asset, undefined, true);
+
+  const result = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+  expect(result).toMatchObject({
+    status: { pendingEvaluationSources: 1, evaluation: { sources: [{ url: original }], text: 'Belegter Ausblick' },
+      sourceEvaluationIssues: [{ source: unavailable, reason: 'Artikel nicht zugänglich oder nicht eindeutig identifiziert.' }],
+      sourceFindings: [{ sourceUrl: copy.url, text: 'Belegter Ausblick', sources: [{ url: original }] }] },
+    evaluationIssue: expect.stringContaining('Inhalt nicht zugänglich oder Artikel nicht eindeutig identifiziert: 1.'),
+  });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  const restarted = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+  expect(restarted.getResearchStatus([asset])[0].sourceEvaluationIssues).toEqual(result.status.sourceEvaluationIssues);
+  await restarted.evaluateOnlineResearch(asset, { provider: 'api' });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it('reports a provider failure once and keeps all affected sources pending', async () => {
+  const asset = request.positions[0];
+  const fetcher = jest.fn(async () => new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded' } }), { status: 429 }));
+  const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed', text: 'Suche',
+    sources: [{ title: 'Meldung', url: 'https://example.com/report' }, { title: 'Weitere Meldung', url: 'https://example.com/news' }] });
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+  service.saveKey('sk-testOnlyNotARealKey');
+  await service.refreshOnlineResearch(asset, undefined, true);
+  expect(await service.evaluateOnlineResearch(asset, { provider: 'api' })).toMatchObject({
+    status: { pendingEvaluationSources: 2 },
+    evaluationIssue: expect.stringContaining('Das OpenAI-Anfragelimit ist erreicht'),
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('verifies a differently titled citation using the visible publisher heading (direct access: %s)', async (directAccess) => {
+  const asset = request.positions[0];
+  const headline = 'Unternehmen aktualisiert seinen Ausblick';
+  const article = { title: `Beispiel Verlag: ${headline} (2026-12-08T11:00:00.000Z)`, url: 'https://portal.example/news/copy' };
+  const original = 'https://www.beispiel-verlag.com/news/outlook';
+  const read = jest.spyOn(onlineSourceVersion, 'readOnlineSourceVersion').mockResolvedValue(
+    directAccess ? { url: original, fingerprint: 'version', headings: [headline] } : undefined);
+  try {
+    const fetcher = jest.fn(async () => semanticResponse(directAccess ? 'Belegter Artikel'
+      : `ARTIKELÜBERSCHRIFT: ${headline}\nBelegter Artikel`, original, 'RELEVANT', 'Verlagstitel im Suchindex'));
+    const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+      text: 'Suche', sources: [article] });
+    const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+    service.saveKey('sk-testOnlyNotARealKey');
+    await service.refreshOnlineResearch(asset, undefined, true);
+    expect(await service.evaluateOnlineResearch(asset, { provider: 'api' })).toMatchObject({
+      status: { evaluation: { text: 'Belegter Artikel', sources: [{ url: original }] } },
+    });
+    expect(read).toHaveBeenCalledWith(original);
+  } finally { read.mockRestore(); }
 });
 
 it('blocks an asset with expired search data manually and after a failed automatic search', async () => {
@@ -659,19 +737,20 @@ it('blocks an asset with expired search data manually and after a failed automat
 });
 
 it('evaluates deterministic search results before the holdings analysis and reuses the saved evaluation until results change', async () => {
+  const url = 'https://example.com/report';
   const onlineProvider = jest.fn().mockResolvedValue({ assetId: 1, query: 'Asset', fetchedAt: Date.now(), searchStatus: 'completed', newsCount: 1,
-    text: 'Deterministische Suche für Asset 1', sources: [{ title: 'Aktuelle Meldung', url: 'https://example.com/report' }] });
+    text: 'Deterministische Suche für Asset 1', sources: [{ title: 'Aktuelle Meldung', url }],
+    sourceVersions: { [url]: { url, fingerprint: 'version1' } } });
   const noIdeas = { ...report, newAssetRecommendations: [] as typeof report.newAssetRecommendations };
   let canVerifySource = true;
+  let finding = 'Aktuelle Meldung';
   const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
     const body = JSON.parse(options?.body as string);
     if (!body.tools) return structuredResponse(canVerifySource ? noIdeas : { ...noIdeas,
       recommendations: noIdeas.recommendations.map(recommendation => ({ ...recommendation, sourceIndexes: [] as number[] })) });
     const input = JSON.parse(body.input[0].content);
-    if (input.searchResults && !canVerifySource) return new Response(JSON.stringify({ ...research, output: [research.output[0]] }));
-    return new Response(JSON.stringify(input.searchResults ? { ...research, output: [research.output[0],
-      { type: 'message', content: [{ ...research.output[1].content![0], text: `Belegter Befund: ${input.searchResults[0].title}` }] },
-    ] } : research));
+    if (input.searchResults && !canVerifySource) return semanticResponse(finding, 'https://example.com/unrelated');
+    return input.searchResults ? semanticResponse(`Belegter Befund: ${finding}`) : new Response(JSON.stringify(research));
   });
   const service = new PortfolioAnalysisService(dir, mockedFetch, undefined,
     undefined, undefined, onlineProvider);
@@ -709,16 +788,54 @@ it('evaluates deterministic search results before the holdings analysis and reus
   expect(inputs().filter(input => input.searchResults)).toHaveLength(1);
 
   onlineProvider.mockResolvedValue({ ...await onlineProvider.mock.results[0].value, fetchedAt: Date.now(),
-    sources: [{ title: 'Geänderte Meldung', url: 'https://example.com/report' }] });
+    sourceVersions: { [url]: { url, fingerprint: 'version2' } } });
   await restarted.refreshOnlineResearch(request.positions[0]);
   canVerifySource = false;
   const withGap = await restarted.analyze(request);
-  expect(withGap.warnings).toContain('Asset: Die Online-Suchtreffer konnten nicht inhaltlich ausgewertet werden.');
+  expect(withGap.warnings).toContainEqual(expect.stringContaining('Inhaltlich ungeprüfte Quellen: 1.'));
   expect(inputs().filter(input => input.portfolio).slice(-1)[0].research).not.toContain('Belegter Befund: Aktuelle Meldung');
   canVerifySource = true;
+  finding = 'Geänderte Meldung';
   await restarted.analyze(request);
   expect(inputs().filter(input => input.searchResults)).toHaveLength(3);
   expect(inputs().filter(input => input.portfolio).slice(-1)[0].research).toContain('Belegter Befund: Geänderte Meldung');
+});
+
+it('reuses unchanged sources while excluding removed sources and findings that became irrelevant', async () => {
+  const asset = request.positions[0];
+  const stable = { title: 'Bestehende Meldung', url: 'https://example.com/stable' };
+  const removed = { title: 'Entfallene Meldung', url: 'https://example.com/removed' };
+  const changed = { title: 'Geänderte Meldung', url: 'https://example.com/changed' };
+  const added = { title: 'Neue Meldung', url: 'https://example.com/added' };
+  let updated = false;
+  const sourceVersions = (sources: typeof stable[]) => Object.fromEntries(sources.map(({ url }) =>
+    [url, { url, fingerprint: updated && url === changed.url ? 'v2' : 'v1' }]));
+  const onlineProvider = jest.fn(async () => {
+    const sources = updated ? [added, changed, stable] : [stable, removed, changed];
+    return { assetId: asset.id, query: asset.name, fetchedAt: Date.now(), searchStatus: 'completed' as const,
+      newsCount: sources.length, text: 'Suche', sources, sourceVersions: sourceVersions(sources) };
+  });
+  const evaluatedUrls: string[] = [];
+  const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const { searchResults: [source] } = JSON.parse(JSON.parse(String(options?.body)).input[0].content);
+    evaluatedUrls.push(source.url);
+    return semanticResponse(source.title, source.url, updated && source.url === changed.url ? 'IRRELEVANT' : 'RELEVANT');
+  });
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, onlineProvider);
+  service.saveKey('sk-testOnlyNotARealKey');
+  await service.refreshOnlineResearch(asset, undefined, true);
+  const first = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+  expect(first.status.evaluation?.sources.map(source => source.url)).toEqual([stable.url, removed.url, changed.url]);
+
+  updated = true;
+  const restarted = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, onlineProvider);
+  await restarted.refreshOnlineResearch(asset, undefined, true);
+  const second = await restarted.evaluateOnlineResearch(asset, { provider: 'api' });
+  expect(evaluatedUrls).toEqual([stable.url, removed.url, changed.url, added.url, changed.url]);
+  expect(second.status.evaluation).toMatchObject({ text: `${added.title}\n\n${stable.title}`,
+    sources: [{ url: added.url }, { url: stable.url }] });
+  await restarted.evaluateOnlineResearch(asset, { provider: 'api' });
+  expect(evaluatedUrls).toHaveLength(5);
 });
 
 it('excludes direct property from research, recommendations and allocation', async () => {
@@ -744,7 +861,7 @@ it('does not search for new ideas when held analysis has no free cash or usable 
   const onlineProvider = jest.fn().mockResolvedValue({ assetId: 1, query: 'Asset', fetchedAt: Date.now(), searchStatus: 'completed', newsCount: 0,
     text: 'Recherche', sources: [{ title: 'Quelle', url: 'https://example.com/report' }] });
   const mockedFetch = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => JSON.parse(options?.body as string).tools
-    ? new Response(JSON.stringify(research)) : structuredResponse({ ...report, newAssetRecommendations: [] }));
+    ? semanticResponse() : structuredResponse({ ...report, newAssetRecommendations: [] }));
   const service = new PortfolioAnalysisService(dir, mockedFetch, undefined, undefined, undefined, onlineProvider);
   service.saveKey('sk-testOnlyNotARealKey');
   const events: import('./portfolioAnalysis').PortfolioAnalysisProgress[] = [];
@@ -783,7 +900,7 @@ it('reuses a persisted primary-document risk review without another AI risk requ
       "<h2>McDonald's Corp.</h2><table><tr><th>WKN</th><th>K&uuml;rzel</th><th>ISIN</th></tr>"
       + '<tr><td>856958</td><td>MDO</td><td>US5801351017</td></tr></table>');
     const body = JSON.parse(String(options?.body));
-    if (body.tools) return new Response(JSON.stringify(research));
+    if (body.tools) return semanticResponse();
     return structuredResponse(body.text?.format?.name === 'primary_risk_assessment' ? riskAnswer : report);
   });
   const marketForecastProvider = jest.fn().mockResolvedValue(returnForecastFixture('1'));

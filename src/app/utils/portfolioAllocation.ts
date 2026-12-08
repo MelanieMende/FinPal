@@ -1,8 +1,9 @@
-import type { AssetRecommendation, NewAssetRecommendation, PortfolioAnalysisRequest } from './portfolioAnalysis';
+import type { AnalysisPosition, AssetRecommendation, NewAssetRecommendation, PortfolioAnalysisRequest } from './portfolioAnalysis';
 import { isEltif, mentionsOnlyMissingOfficialNav } from './eltifValuation';
 import { protectedCashEUR } from './decisionProfile';
 import { validForecastOptimizationDetails } from './portfolioForecastOptimization';
 import { analysisUnitValueEUR } from './eltifProductTerms';
+import { isBitcoinResearchPosition } from './portfolioResearch';
 
 type Bucket = 'funds' | 'stocks' | 'bonds' | 'crypto' | 'alternatives';
 type Target = { percent: number; minPercent: number; maxPercent: number };
@@ -39,6 +40,28 @@ export interface PortfolioAllocation {
 }
 
 const cents = (n: number) => Math.round(n * 100);
+function positionValueCents(position: AnalysisPosition) {
+  const unitValue = analysisUnitValueEUR(position);
+  return unitValue !== null && unitValue > 0 && Number.isFinite(unitValue * position.shares)
+    ? cents(unitValue * position.shares) : null;
+}
+
+export function calculateExposureStress(positions: AnalysisPosition[], cashEUR: number,
+  includes: (position: AnalysisPosition) => boolean, declinePercent?: number) {
+  const values = positions.map(positionValueCents);
+  const exposure = values.reduce<number | null>((sum, value, index) =>
+    !includes(positions[index]) ? sum : sum === null || value === null ? null : sum + value, 0);
+  const total = values.reduce<number | null>((sum, value) =>
+    sum === null || value === null ? null : sum + value, cents(cashEUR));
+  const weightPercent = exposure !== null && total !== null && total > 0 ? 100 * exposure / total : null;
+  return {
+    weightPercent,
+    lossEUR: exposure === null || declinePercent === undefined ? null : exposure / 100 * declinePercent / 100,
+    lossPercentagePoints: weightPercent === null || declinePercent === undefined ? null : weightPercent * declinePercent / 100,
+  };
+}
+
+export const bitcoinLimitWarning = 'Die Bitcoin-Obergrenze bleibt im Modellplan überschritten. Weitere Bitcoin-Käufe sind ausgeschlossen.';
 export const allocationCandidateKey = (p: Pick<NewAssetRecommendation, 'isin' | 'symbol' | 'name'>) =>
   'new:' + (p.isin.trim() || p.symbol.trim() || p.name.trim()).toUpperCase();
 const bucketOf = (p: { type: Asset['type']; name: string; isin: string }): Bucket | null => {
@@ -73,10 +96,7 @@ export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, cand
   const { weights, stockCap } = policy(request);
   const warnings: string[] = [];
   const policyCash = 100 - Object.values(weights).reduce((sum, n) => sum + n, 0);
-  const values = request.positions.map(p => {
-    const unitValue = analysisUnitValueEUR(p);
-    return unitValue !== null && Number.isFinite(unitValue * p.shares) && unitValue > 0 ? cents(unitValue * p.shares) : null;
-  });
+  const values = request.positions.map(positionValueCents);
   const total = values.reduce<number>((sum, n) => sum + (n ?? 0), cents(request.profile.buyBudget));
   const positions: AllocationPosition[] = request.positions.map((p, index): AllocationPosition => {
     const facts = request.investorContext?.assets.find(f => f.assetId === p.id);
@@ -111,6 +131,8 @@ export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, cand
     feeEUR: request.investorContext ? request.investorContext.defaultCustody.orderFeeEUR : 1, reason: '',
   });
   const inputs = [...request.positions, ...included];
+  const bitcoinCap = request.profile.decisionDetails?.bitcoinMaxWeightPercent;
+  const bitcoin = inputs.map(isBitcoinResearchPosition);
   const fixed = positions.reduce((sum, p) => sum + (p.targetWeight?.percent ?? 0), 0);
   const assumptions = [
     'Bezugsgröße: erfasste EUR-Positionen plus Total Liquidity; externes Vermögen ist nicht in der Bewertungsbasis enthalten. Eine angegebene Reserve bleibt Teil dieser Basis und wird vor Käufen und Gebühren geschützt.',
@@ -166,6 +188,17 @@ export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, cand
       p.targetWeight = { percent, minPercent: Math.max(0, percent - band), maxPercent: Math.min(100, percent + band) };
     }
   });
+  if (bitcoinCap !== undefined && !optimizedTargets) {
+    const confirmedBitcoin = positions.reduce((sum, p, i) => sum + (bitcoin[i] && p.source === 'user-confirmed' ? p.targetWeight!.maxPercent : 0), 0);
+    const automaticBitcoin = positions.reduce((sum, p, i) => sum + (bitcoin[i] && p.source !== 'user-confirmed' ? p.targetWeight!.maxPercent : 0), 0);
+    const remaining = Math.max(0, bitcoinCap - confirmedBitcoin);
+    const factor = automaticBitcoin > remaining ? remaining / automaticBitcoin : 1;
+    positions.forEach((p, i) => {
+      if (!bitcoin[i] || p.source === 'user-confirmed') return;
+      p.targetWeight = { percent: p.targetWeight!.percent * factor, minPercent: p.targetWeight!.minPercent * factor,
+        maxPercent: p.targetWeight!.maxPercent * factor };
+    });
+  }
   const cashTargetPercent = Math.max(0, 100 - positions.reduce((sum, p) => sum + p.targetWeight!.percent, 0));
   if (inputs.some(p => p.type === 'ETF' || p.type === 'Fund')) warnings.push('Fonds-/ETF-Expositionen, Überschneidungen, Hebel und individuelle Risikobeiträge sind nicht durchgerechnet; Kategorien sind Modellannahmen.');
   if (inputs.some(isEltif)) warnings.push('ELTIF-Verkäufe und davon abhängige Käufe sind durch Rückgabefristen, Handelbarkeit und NAV eingeschränkt.');
@@ -184,13 +217,37 @@ export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, cand
   });
   const minimum = (p: AllocationPosition) => Math.max(100, cents(p.feeEUR ?? 0) * 100);
   const active = positions.map((p, i) => directions[i] !== 0 && p.feeEUR !== null);
+  const currentBitcoin = values.reduce((sum, value, index) => sum + (bitcoin[index] ? value! : 0), 0);
   let amounts = positions.map(() => 0);
   // Removing trades below the cost threshold can only shrink the active set.
   for (let pass = 0; pass <= positions.length; pass++) {
     const fees = positions.reduce((sum, p, i) => sum + (active[i] ? cents(p.feeEUR!) : 0), 0);
     const netTotal = Math.max(0, total - fees);
-    amounts = positions.map((p, i) => active[i] ? lockedTrades.has(p.key) ? cents(lockedTrades.get(p.key)!.plannedAmountEUR!)
-      : Math.max(0, Math.round(directions[i] * (netTotal * p.targetWeight!.percent / 100 - cents(p.currentValueEUR!)))) : 0);
+    amounts = positions.map((p, i) => {
+      if (!active[i]) return 0;
+      if (lockedTrades.has(p.key)) return cents(lockedTrades.get(p.key)!.plannedAmountEUR!);
+      const amount = directions[i] * (netTotal * p.targetWeight!.percent / 100 - cents(p.currentValueEUR!));
+      return Math.max(0, bitcoinCap !== undefined && bitcoin[i] && directions[i] < 0 ? Math.ceil(amount - 1e-8) : Math.round(amount));
+    });
+    if (bitcoinCap !== undefined) {
+      // A Bitcoin buy must fit even if a proposed Bitcoin sale has not executed yet.
+      const headroom = Math.max(0, Math.floor(netTotal * bitcoinCap / 100 + 1e-8) - currentBitcoin);
+      const lockedBitcoinBuys = amounts.reduce((sum, amount, i) =>
+        sum + (bitcoin[i] && directions[i] > 0 && lockedTrades.has(positions[i].key) ? amount : 0), 0);
+      const unfixedBitcoinBuys = amounts.reduce((sum, amount, i) =>
+        sum + (bitcoin[i] && directions[i] > 0 && !lockedTrades.has(positions[i].key) ? amount : 0), 0);
+      if (lockedBitcoinBuys > headroom) {
+        const reason = 'Ein übernommener Bitcoin-Kauf überschreitet die eingestellte Obergrenze. Bitte eine neue Gesamtanalyse erstellen.';
+        positions.forEach(position => { position.action = 'Prüfen'; position.reason = reason; });
+        return { version: 1, status: 'blocked', method: 'profile-buckets-v1', targetAssetId: request.targetAssetId,
+          totalValueEUR: total / 100, cashTargetPercent, projectedCashEUR: request.profile.buyBudget, feesEUR: 0,
+          assumptions, warnings: [...warnings, reason], positions };
+      }
+      const availableForBitcoin = headroom - lockedBitcoinBuys;
+      if (unfixedBitcoinBuys > availableForBitcoin) amounts = amounts.map((amount, i) =>
+        bitcoin[i] && directions[i] > 0 && !lockedTrades.has(positions[i].key)
+          ? Math.floor(amount * availableForBitcoin / unfixedBitcoinBuys) : amount);
+    }
     const sales = amounts.reduce((sum, n, i) => sum + (directions[i] < 0 ? n : 0), 0);
     const lockedBuys = amounts.reduce((sum, n, i) => sum + (directions[i] > 0 && lockedTrades.has(positions[i].key) ? n : 0), 0);
     const buys = amounts.reduce((sum, n, i) => sum + (directions[i] > 0 && !lockedTrades.has(positions[i].key) ? n : 0), 0);
@@ -219,6 +276,8 @@ export function buildPortfolioAllocation(request: PortfolioAnalysisRequest, cand
         : directions[i] ? 'Keine wirtschaftliche Umschichtung innerhalb der Gebühren- und Cashgrenzen.' : 'Innerhalb der Zielbandbreite.');
     if (amount && directions[i] > 0 && value + amount < cents(p.targetValueEUR) - 1) p.reason += ' Kauf wegen verfügbarer Mittel gekürzt; Ziel noch nicht vollständig erreicht.';
   });
+  if (bitcoinCap !== undefined && positions.reduce((sum, p, i) => sum + (bitcoin[i] ? p.projectedWeightPercent ?? 0 : 0), 0) > bitcoinCap + 1e-8)
+    warnings.push(bitcoinLimitWarning);
   if (cash < cents(protectedCashEUR(request.profile))) {
     warnings.push('Geschützte Liquidität für Reserve und Entnahmen ist nicht gedeckt. Abhängige Umschichtungen bleiben zur Prüfung offen.');
     positions.forEach(p => { p.action = 'Prüfen'; p.amountEUR = null; p.targetValueEUR = p.currentValueEUR; p.projectedWeightPercent = p.currentWeightPercent; p.reason = warnings[warnings.length - 1]; });

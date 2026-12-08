@@ -51,7 +51,7 @@ export interface PortfolioAnalysisRequest {
   priceUpdatedAt: string | null;
 }
 
-export interface AnalysisSource { title: string; url: string; }
+export interface AnalysisSource { title: string; url: string; discoveryOnly?: boolean; headline?: string; }
 export interface OrderRecommendation {
   type: 'market' | 'limit' | 'stop' | 'trailing-stop';
   validity: 'day' | '360-days' | null;
@@ -144,7 +144,7 @@ export function validateAnalysisRequest(request: PortfolioAnalysisRequest): void
   if (request.refreshMarketForecasts !== undefined && typeof request.refreshMarketForecasts !== 'boolean') throw new Error('Die Forecast-Aktualisierung ist ungültig.');
   if (request.investorContext !== undefined && !validInvestorContext(request.investorContext)) throw new Error('Die dauerhaften Analyseangaben oder Anschaffungsdaten sind ungültig.');
   const p = request?.profile;
-  if (p?.decisionDetails !== undefined && !validDecisionDetails(p.decisionDetails)) throw new Error('Bitte die ergänzenden persönlichen Angaben prüfen: gültige Beträge und einen Verlustprozentsatz zwischen 0 und 100 angeben.');
+  if (p?.decisionDetails !== undefined && !validDecisionDetails(p.decisionDetails)) throw new Error('Bitte die ergänzenden persönlichen Angaben und die Bitcoin-Strategie prüfen. Prozentwerte müssen zwischen 0 und 100 liegen.');
   if (!p || !['growth', 'income', 'preservation'].includes(p.goal) || !['low', 'medium', 'high'].includes(p.risk)
     || !Number.isFinite(p.horizonYears) || p.horizonYears <= 0 || p.horizonYears > 100
     || !Number.isFinite(p.buyBudget) || p.buyBudget < 0 || p.buyBudget > 1e9) {
@@ -251,6 +251,7 @@ export type ResearchEvaluationConnection = Pick<PortfolioAnalysisRequest, 'provi
 export interface ResearchEvaluationResult {
   status: AssetResearchStatus;
   report?: PortfolioAnalysisResult;
+  evaluationIssue?: string;
 }
 
 export interface AssetResearchStatus {
@@ -261,6 +262,9 @@ export interface AssetResearchStatus {
   sources?: AnalysisSource[];
   discoveryExpiresAt?: string | null;
   evaluation?: { text: string; sources: AnalysisSource[]; checkedAt: string };
+  pendingEvaluationSources?: number;
+  sourceEvaluationIssues?: { source: AnalysisSource; reason: string }[];
+  sourceFindings?: { sourceUrl: string; text: string; sources: AnalysisSource[] }[];
   startupRefresh?: { state: 'queued' | 'searching' | 'reused' | 'updated' | 'failed'; completed: number; total: number; reused: number; updated: number; failed: number; error?: string };
 }
 

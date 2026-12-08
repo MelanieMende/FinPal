@@ -41,6 +41,21 @@ it('labels different known sources by their actual addresses without claiming th
   expect(known.find(source => source.url.includes('financialreports.eu'))?.title).toContain('financialreports.eu/financialreports/');
 });
 
+it('refreshes source versions when a search is repeated and keeps them when reusing the search cache', async () => {
+  const url = 'https://example.com/update';
+  const readSourceVersion = jest.fn(async (address: string) => address === url ? { url, fingerprint: 'v1' } : undefined);
+  const provider = createDeterministicOnlineResearchProvider({
+    search: jest.fn().mockResolvedValue({ news: [{ title: 'Quarterly update', link: url }] }),
+  }, { readSourceVersion });
+  const first = await provider(position);
+  expect(first.sourceVersions).toEqual({ [url]: { url, fingerprint: 'v1' } });
+  readSourceVersion.mockClear();
+  expect((await provider(position)).sourceVersions).toEqual(first.sourceVersions);
+  expect(readSourceVersion).not.toHaveBeenCalled();
+  readSourceVersion.mockImplementation(async address => address === url ? { url, fingerprint: 'v2' } : undefined);
+  expect((await provider(position, { forceRefresh: true })).sourceVersions).toEqual({ [url]: { url, fingerprint: 'v2' } });
+});
+
 it('updates legacy source labels when returning cached research without making a search', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finpal-online-legacy-'));
   const file = path.join(dir, 'cache.json');

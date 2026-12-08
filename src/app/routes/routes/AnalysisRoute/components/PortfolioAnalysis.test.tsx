@@ -6,7 +6,7 @@ import { setTransactionsInternal } from '../../../../store/transactions/transact
 import { setDividendsInternal } from '../../../../store/dividends/dividends.reducer';
 import { analysisProgressReceived, analyzePortfolio, ANALYSIS_LOG_KEY } from '../../../../store/portfolioAnalysis/portfolioAnalysis.reducer';
 import AssetList from '../../AssetsRoute/components/AssetList/AssetList';
-import { buildAnalysisPositions } from '../../../../utils/portfolioAnalysis';
+import { buildAnalysisPositions, type PortfolioAnalysisRequest } from '../../../../utils/portfolioAnalysis';
 import { orderBasis } from '../../../../utils/openOrderAnalysis';
 import PortfolioAnalysis, { ANALYSIS_PROFILE_KEY, ANALYSIS_MODEL_KEY, ANALYSIS_REASONING_KEY, AssetRecommendationStatus, AssetResearchIndicator, PrimaryDocumentsIndicator, RiskReview, comparableAnalysisSnapshot, primaryFreshnessNeedsCheck } from './PortfolioAnalysis';
 import AnalysisRoute from '../AnalysisRoute';
@@ -50,6 +50,37 @@ async function open() {
 async function openAISettings() {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'KI-Einstellungen' })); });
 }
+
+it.each([false, true])('shows and saves the strategy inside the Bitcoin card with a saved analysis: %s', async saved => {
+  const store = setupStore({ assets: [
+    { ...assets[0], isin: '', currencySymbol: 'EUR' },
+    { ...assets[1], name: 'Bitcoin', isin: '', symbol: 'BTC', currencySymbol: 'EUR', price: 100 },
+  ] });
+  if (saved) {
+    const report = await window.API.analyzePortfolio!({} as never);
+    const request: PortfolioAnalysisRequest = { provider: 'api', positions: [], priceUpdatedAt: null,
+      profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 0 } };
+    store.dispatch(analyzePortfolio.fulfilled({ report, snapshot: '' }, 'initial', { request, snapshot: '' }));
+  }
+  const first = render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store });
+  const openBitcoinFacts = () => fireEvent.click(screen.getByText('Dauerhafte Angaben zu Bitcoin', { exact: false }));
+  const region = () => within(within(screen.getByTestId('investor-facts-2')).getByRole('region', { name: 'Bitcoin-Strategie' }));
+  expect(screen.getByTestId('investor-facts-2')).not.toHaveAttribute('open');
+  openBitcoinFacts();
+  expect(screen.getByTestId('investor-facts-2')).toHaveAttribute('open');
+  expect(screen.getAllByRole('region', { name: 'Bitcoin-Strategie' })).toHaveLength(1);
+  await act(async () => {
+    fireEvent.change(region().getByLabelText('Bitcoin-Obergrenze (%)'), { target: { value: '4' } });
+    fireEvent.change(region().getByLabelText('Angenommener Bitcoin-Kursrückgang (%)'), { target: { value: '75' } });
+  });
+  expect(region().getByText(/Obergrenze ist überschritten/)).toHaveTextContent('50 %');
+  expect(region().getByText(/37,5 Prozentpunkte/)).toHaveTextContent('75,00');
+  first.unmount();
+  await act(async () => { render(<PortfolioAnalysis standalone priceUpdatedAt={null} />, { store }); });
+  openBitcoinFacts();
+  expect(region().getByLabelText('Bitcoin-Obergrenze (%)')).toHaveValue(4);
+  expect(region().getByLabelText('Angenommener Bitcoin-Kursrückgang (%)')).toHaveValue(75);
+});
 
 it.each([false, true])('displays broker orders by asset with and without a saved analysis (%s)', async (saved) => {
   const held = { ...assets[0], isin: 'US0000000001' };
@@ -1030,6 +1061,44 @@ it('explains that a full restart is needed when the evaluation IPC handler is mi
   const section = screen.getByRole('region', { name: 'Online-Recherche für Stock Asset' });
   fireEvent.click(within(section).getByRole('button', { name: 'Suchtreffer für Asset 1 auswerten' }));
   expect(await within(section).findByRole('alert')).toHaveTextContent('Bitte FinPal vollständig beenden und neu starten');
+});
+
+it('shows each finding and problem above its own search link', async () => {
+  const fetchedAt = new Date(Date.now() - 1_000).toISOString();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const searchHit = { title: 'Suchtreffer', url: 'https://portal.example/news' };
+  const original = { title: 'Originalartikel', url: 'https://publisher.example/news' };
+  const openHit = { title: 'Offener Artikel', url: 'https://portal.example/open' };
+  const irrelevant = { title: 'Allgemeine Meldung', url: 'https://portal.example/general' };
+  const navigation = { title: 'Historische Kurse (Link ungeprüft)', url: 'https://portal.example/prices' };
+  const reason = 'Artikel identifiziert. Der Text war nicht zugänglich.';
+  jest.mocked(window.API.evaluatePortfolioResearch!).mockResolvedValue({
+    status: { assetId: 1, fetchedAt, expiresAt, discoveryExpiresAt: expiresAt, pendingEvaluationSources: 1,
+      sources: [searchHit, openHit, irrelevant, navigation],
+      sourceFindings: [{ sourceUrl: searchHit.url, text: `Belegter Ausblick ([Verlag](${original.url}))`, sources: [original] },
+        { sourceUrl: irrelevant.url, text: 'Kein Bezug zum Asset.', sources: [] }],
+      sourceEvaluationIssues: [{ source: openHit, reason }] },
+    evaluationIssue: 'Inhaltlich ungeprüfte Quellen: 1.',
+  });
+  render(<PortfolioAnalysis priceUpdatedAt={null} />, { preloadedState: { assets } });
+  await open(); fillProfile();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Analyse starten' })); });
+  const section = screen.getByRole('region', { name: 'Online-Recherche für Stock Asset' });
+  await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Suchtreffer für Asset 1 auswerten' })); });
+  const details = within(section).getByTestId('asset-research-details-1');
+  fireEvent.click(within(details).getByText(/Online-Recherche:/));
+  const rows = within(within(details).getByRole('list', { name: 'Online-Suchquellen' })).getAllByRole('listitem');
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toHaveTextContent('Ausgewertet · relevant');
+  const finding = within(rows[0]).getByText('Belegter Ausblick');
+  const link = within(rows[0]).getByRole('link', { name: searchHit.title });
+  expect(finding.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(rows[0]).getByRole('link', { name: original.title })).toHaveAttribute('href', original.url);
+  expect(rows[1]).toHaveTextContent(reason);
+  expect(within(rows[1]).getByRole('link')).toHaveAttribute('href', openHit.url);
+  expect(rows[2]).toHaveTextContent('Ausgewertet · nicht relevant');
+  expect(rows[3]).toHaveTextContent('Verweis · nicht geprüft');
+  expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
 });
 
 it('shows a failed manual search directly in the affected asset card', async () => {

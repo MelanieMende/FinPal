@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ResearchAsset, AnalysisSource } from './portfolioAnalysis';
 import { knownResearchSources } from './portfolioResearch';
 import { researchLinkLabel, displayResearchSourceTitle } from './researchSourceLabel';
+import type { OnlineSourceVersion } from './onlineSourceVersion';
 
 type SearchNews = { title: string; publisher?: string; link: string; providerPublishTime?: Date | string | number; relatedTickers?: string[] };
 export interface OnlineSearchClient {
@@ -18,6 +19,7 @@ export interface DeterministicResearchResult {
   failureStage?: 'search' | 'fallback';
   cacheStatus?: 'reused' | 'fresh';
   sources: AnalysisSource[];
+  sourceVersions?: Record<string, OnlineSourceVersion>;
   text: string;
 }
 export type DeterministicResearchProvider = (position: ResearchAsset, options?: { forceRefresh?: boolean }) => Promise<DeterministicResearchResult>;
@@ -48,8 +50,13 @@ const normalizeNewsResponse = (value: unknown): { news: SearchNews[] } => {
   return { news };
 };
 
-export function createDeterministicOnlineResearchProvider(client: OnlineSearchClient, config: { cacheFile?: string; now?: () => number } = {}): DeterministicResearchProvider {
+export function createDeterministicOnlineResearchProvider(client: OnlineSearchClient, config: {
+  cacheFile?: string;
+  now?: () => number;
+  readSourceVersion?: (url: string) => Promise<OnlineSourceVersion | undefined>;
+} = {}): DeterministicResearchProvider {
   const now = config.now ?? Date.now;
+  const { readSourceVersion } = config;
   const cache = new Map<string, DeterministicResearchResult>();
   if (config.cacheFile) try {
     const saved = JSON.parse(fs.readFileSync(config.cacheFile, 'utf8'));
@@ -72,7 +79,7 @@ export function createDeterministicOnlineResearchProvider(client: OnlineSearchCl
     const query = identity.join(' ');
     // Curated sources are part of the research policy and must invalidate a
     // fresh discovery cache when a newly required primary source is added.
-    const key = JSON.stringify({ id: position.id, identity, knownSources: knownResearchSources(position) });
+    const key = JSON.stringify({ id: position.id, identity, knownSources: knownResearchSources(position), contentCheck: !!readSourceVersion });
     const cached = cache.get(key);
     if (!options.forceRefresh && cached && cached.searchStatus === 'completed' && cached.fetchedAt <= now() && now() - cached.fetchedAt < ttl)
       return { ...cached, sources: cached.sources.map(source => ({ ...source, title: displayResearchSourceTitle(source) })), cacheStatus: 'reused' };
@@ -118,22 +125,34 @@ export function createDeterministicOnlineResearchProvider(client: OnlineSearchCl
       }
     }
     const sources: AnalysisSource[] = [];
-    const add = (title: string, value: string) => {
+    const add = (title: string, value: string, metadata: Pick<AnalysisSource, 'discoveryOnly' | 'headline'> = {}) => {
       const url = safeUrl(value);
-      if (url && !sources.some(source => source.url === url)) sources.push({ title: safeText(title, new URL(url).hostname), url });
+      if (url && !sources.some(source => source.url === url))
+        sources.push({ title: safeText(title, new URL(url).hostname), url, ...metadata });
     };
     for (const value of knownResearchSources(position)) add(researchLinkLabel(value), value);
     if (position.symbol.trim()) {
       const symbol = encodeURIComponent(position.symbol.trim());
-      add(`Yahoo Finance: Historische Kurse für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/history/`);
-      if (position.type === 'Stock') add(`Yahoo Finance: Analystendaten für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/analysis/`);
-      if (position.type === 'ETF' || position.type === 'Fund') add(`Yahoo Finance: Fondsprofil für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/profile/`);
+      add(`Yahoo Finance: Historische Kurse für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/history/`, { discoveryOnly: true });
+      if (position.type === 'Stock') add(`Yahoo Finance: Analystendaten für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/analysis/`, { discoveryOnly: true });
+      if (position.type === 'ETF' || position.type === 'Fund') add(`Yahoo Finance: Fondsprofil für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/profile/`, { discoveryOnly: true });
     }
     const news = (result.news ?? []).slice(0, 5);
-    for (const item of news) add(`${safeText(item.publisher, 'Online-Quelle')}: ${safeText(item.title, position.name)}${timestamp(item.providerPublishTime) ? ` (${timestamp(item.providerPublishTime)})` : ''}`, item.link);
+    for (const item of news) {
+      const headline = safeText(item.title, position.name);
+      const published = timestamp(item.providerPublishTime);
+      add(`${safeText(item.publisher, 'Online-Quelle')}: ${headline}${published ? ` (${published})` : ''}`, item.link, { headline });
+    }
+    const sourceVersions = searchStatus === 'completed' && readSourceVersion
+      ? Object.fromEntries((await Promise.all(sources.filter(source => !source.discoveryOnly).map(async ({ url }) => {
+        const version = await readSourceVersion(url);
+        return version ? [[url, { url: version.url, fingerprint: version.fingerprint }] as const] : [];
+      }))).flat())
+      : undefined;
     const fetchedAt = now();
     const research: DeterministicResearchResult = {
       assetId: position.id, query, fetchedAt, searchStatus, newsCount: news.filter(item => !!safeUrl(item.link)).length, sources,
+      ...(sourceVersions ? { sourceVersions } : {}),
       ...(failureReason ? { failureReason, failureStage } : {}),
       text: `Asset ${position.id} (${position.name}): deterministische Online-Suche nach ${JSON.stringify(query)}${fallbackQuery ? ` und ${JSON.stringify(fallbackQuery)}` : ''} am ${new Date(fetchedAt).toISOString()}. ${searchStatus === 'completed' ? `${news.filter(item => !!safeUrl(item.link)).length} Nachrichtentreffer` : initialSucceeded ? 'Die erste Suche lieferte keine nutzbaren Nachrichten; die ergänzende Namenssuche ist fehlgeschlagen' : 'Die Nachrichtensuche ist fehlgeschlagen'}; ${sources.length} HTTPS-Links erfasst. Treffer sind Suchbelege und wurden nicht semantisch als Tatsachen oder Empfehlungen interpretiert.`,
     };

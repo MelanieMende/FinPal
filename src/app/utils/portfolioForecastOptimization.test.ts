@@ -1,6 +1,7 @@
 import { buildForecastAllocation, readReturnForecasts, validReturnForecast } from './portfolioForecastOptimization';
-import { validPortfolioAllocation, allocationMismatch } from './portfolioAllocation';
-import type { PortfolioAnalysisRequest, PortfolioAnalysisResult } from './portfolioAnalysis';
+import { validPortfolioAllocation, allocationMismatch, calculateExposureStress } from './portfolioAllocation';
+import { isBitcoinResearchPosition } from './portfolioResearch';
+import type { NewAssetRecommendation, PortfolioAnalysisRequest, PortfolioAnalysisResult } from './portfolioAnalysis';
 import type { InvestorContext } from './investorFacts';
 import { returnForecastFixture, returnForecastInputFixture } from '../../testing/fixtures/returnForecast';
 
@@ -8,6 +9,54 @@ const request = (): PortfolioAnalysisRequest => ({ provider: 'api', priceUpdated
   profile: { goal: 'growth', risk: 'medium', horizonYears: 10, buyBudget: 1000 },
   positions: [{ id: 1, name: 'Synthetic Stock', type: 'Stock', isin: '', symbol: 'TEST', shares: 20, price: 50,
     currency: 'EUR', costBasis: 500, dividendsEarned: 0, realizedGainLoss: 0 }],
+});
+
+it('caps the combined Bitcoin holdings and candidate after fees while leaving other crypto eligible', () => {
+  const r = request();
+  r.profile.buyBudget = 10000;
+  r.profile.decisionDetails = { bitcoinMaxWeightPercent: 4, confirmedAt: new Date().toISOString() };
+  r.positions = [
+    { ...r.positions[0], type: 'Crypto', symbol: 'BTC', shares: 0.1 },
+    { ...r.positions[0], id: 2, type: 'Crypto', symbol: 'BTC-EUR', shares: 0.1 },
+    { ...r.positions[0], id: 3, type: 'Crypto', symbol: 'ETH', shares: 1 },
+  ];
+  const [bitcoin, , ether] = r.positions;
+  const candidate: NewAssetRecommendation = { ...bitcoin, action: 'Kaufen', symbol: 'BTC-USD', risk: '', rationale: '', sourceIndexes: [] };
+  const forecasts = ['1', '2', '3', 'new:BTC-USD'].map(key =>
+    returnForecastFixture(key, { targetPrice: 75, annualVolatilityPercent: 35 }));
+  const plan = buildForecastAllocation(r, forecasts, [candidate], undefined, undefined, [], {
+    keys: forecasts.map(forecast => forecast.key),
+    covariance: forecasts.map((_forecast, i) => forecasts.map((_other, j) => i === j ? .12 : 0)),
+    uncertainty: forecasts.map(() => 0),
+  });
+  expect(plan.status).toBe('calculated');
+  const bitcoinWeight = plan.positions.filter(position => position.assetId !== ether.id)
+    .reduce((sum, position) => sum + position.projectedWeightPercent!, 0);
+  expect(bitcoinWeight).toBeGreaterThan(3.9);
+  expect(bitcoinWeight).toBeLessThanOrEqual(4);
+  expect(plan.positions[2].action).toBe('Kaufen');
+});
+
+it('continues independent trades when an unmodeled Bitcoin holding already exceeds the cap', () => {
+  const r = request();
+  r.profile.decisionDetails = { bitcoinMaxWeightPercent: 4, confirmedAt: new Date().toISOString() };
+  r.positions.push({ ...r.positions[0], id: 2, type: 'Crypto', symbol: 'BTC' });
+  const plan = buildForecastAllocation(r, [returnForecastFixture()]);
+  expect(plan.status).toBe('calculated');
+  expect(plan.positions[0].action).toBe('Verkaufen');
+  expect(plan.positions[1]).toMatchObject({ action: 'Prüfen', amountEUR: null });
+  expect(plan.warnings.join(' ')).toContain('Bitcoin-Obergrenze bleibt');
+});
+
+it('calculates the isolated Bitcoin loss and only uses a fully valued portfolio for the percentage contribution', () => {
+  const [stock] = request().positions;
+  const bitcoin = { ...stock, id: 2, type: 'Crypto' as const, symbol: 'BTC-EUR', shares: 2 };
+  expect(calculateExposureStress([bitcoin, stock], 900, isBitcoinResearchPosition, 75))
+    .toEqual({ weightPercent: 5, lossEUR: 75, lossPercentagePoints: 3.75 });
+  expect(calculateExposureStress([bitcoin, { ...stock, price: null }], 900, isBitcoinResearchPosition, 75))
+    .toEqual({ weightPercent: null, lossEUR: 75, lossPercentagePoints: null });
+  expect(calculateExposureStress([{ ...bitcoin, price: null }, stock], 900, isBitcoinResearchPosition, 75))
+    .toEqual({ weightPercent: null, lossEUR: null, lossPercentagePoints: null });
 });
 
 it('continues the evidenced sleeve and accepts holding a reviewed unavailable position', () => {
@@ -172,9 +221,9 @@ it('strictly optimizes the evidenced sleeve while freezing positions with missin
   expect(plan.optimization).toMatchObject({ status: 'converged', unresolvedKeys: ['2'] });
   expect(plan.optimization.modeledValuePercent).toBeGreaterThan(0);
   expect(plan.optimization.expectedReturnPercent).not.toBeNull();
-  expect(plan.positions[1]).toMatchObject({ action: 'Prüfen', amountEUR: null, targetValueEUR: 1000 });
-  expect(plan.positions[1].projectedWeightPercent).toBeCloseTo(plan.positions[1].targetWeight.percent, 8);
-  expect(plan.positions[1].reason).toContain('unverändert eingefroren');
+  expect(plan.positions[1]).toMatchObject({ action: 'Prüfen', amountEUR: null, targetValueEUR: 1000, targetWeight: null });
+  expect(plan.positions[1].projectedWeightPercent).toBeCloseTo(1000 / (plan.totalValueEUR - plan.feesEUR) * 100, 8);
+  expect(plan.positions[1].reason).toContain('keinen Handel und kein Zielgewicht');
   expect(plan.warnings.join(' ')).toContain('Unsupported holding');
   expect(validPortfolioAllocation(plan)).toBe(true);
 });

@@ -50,7 +50,9 @@ describe('README.md Tests', () => {
 		expect(diagram).toContain('Offene Orders bewerten');
 		expect(diagram).toContain('Vollständige Asset-Karte auch bei null Bestand');
 		expect(diagram).toContain('Primärberichte laden');
-		expect(diagram).toContain('Unverändert: Cache');
+		expect(diagram).toContain('Quellenbefund wiederverwenden');
+		expect(diagram).toContain('Entfallene Treffer aussortieren');
+		expect(diagram).toContain('Nur relevante Quellen und Befunde weitergeben');
 	});
 
 	test('should contain valid commands under Install', () => {

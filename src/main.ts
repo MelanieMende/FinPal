@@ -16,6 +16,7 @@ import YahooFinance from 'yahoo-finance2';
 import { createYahooMarketForecastProvider } from './app/utils/marketForecastProvider';
 import { createCandidateMarketQuoteProvider } from './app/utils/candidateMarketQuote';
 import { createDeterministicOnlineResearchProvider } from './app/utils/deterministicOnlineResearch';
+import { readOnlineSourceVersion } from './app/utils/onlineSourceVersion';
 import { fetchGermanHousePriceIndex } from './app/utils/germanHousePriceIndex';
 import { guardConsoleOutput } from './app/utils/consoleOutput';
 
@@ -51,7 +52,9 @@ const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 const portfolioAnalysis = new PortfolioAnalysisService(dataPath, fetch, chatGptAuth,
   createYahooMarketForecastProvider(yahooFinance, { cacheFile: path.join(dataPath, 'portfolio-market-forecast-cache.json') }),
   createCandidateMarketQuoteProvider({ cacheFile: path.join(dataPath, 'portfolio-candidate-quote-cache.json') }),
-  createDeterministicOnlineResearchProvider(yahooFinance, { cacheFile: path.join(dataPath, 'portfolio-online-research-cache.json') }),
+  createDeterministicOnlineResearchProvider(yahooFinance, {
+    cacheFile: path.join(dataPath, 'portfolio-online-research-cache.json'), readSourceVersion: readOnlineSourceVersion,
+  }),
   async isin => {
     const process = await tradeRepublicSync.createTradingProcess(true);
     const transport = tradingProcessTransport(process);

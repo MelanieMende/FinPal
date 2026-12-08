@@ -172,4 +172,23 @@ it('labels a calculated partial optimization and its frozen position coverage', 
   const frozen = within(screen.getByRole('region', { name: 'Prognose und Zielgewichtung Unmodeled Stock' }));
   expect(frozen.getByText('Unverändert: Prognosedaten fehlen')).toBeInTheDocument();
   expect(frozen.getByText('Modellaktion: Prüfen')).toBeInTheDocument();
+  expect(frozen.queryByText('Zielband')).not.toBeInTheDocument();
+  expect(frozen.getByText(/Positionswert bleibt bei/)).toBeInTheDocument();
+});
+
+it('uses actual model fees for the portfolio share in an older saved partial plan', () => {
+  const plan = buildForecastAllocation({ ...request, priceUpdatedAt: new Date().toISOString(), positions: [
+    { ...request.positions[0], type: 'Stock' },
+    { ...request.positions[0], id: 2, name: 'Unmodeled Stock', type: 'Stock' },
+  ] }, [returnForecastFixture('1')]);
+  const frozen = plan.positions.find(position => position.key === '2')!;
+  plan.totalValueEUR = 2000;
+  plan.feesEUR = 2;
+  frozen.currentValueEUR = 1000;
+  frozen.currentWeightPercent = 50;
+  frozen.targetWeight = { percent: 51, minPercent: 51, maxPercent: 51 };
+  frozen.projectedWeightPercent = 51;
+  render(<AssetOptimizationDetails plan={plan} allocationKey="2" />);
+  expect(screen.getByText('50,05 %')).toBeInTheDocument();
+  expect(screen.queryByText(/51 %|Zielband/)).not.toBeInTheDocument();
 });

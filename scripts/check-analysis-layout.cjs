@@ -81,6 +81,10 @@ async function checkInChromium(html, output) {
           const robustness = root.querySelector('[aria-label="Robustheit und Entscheidungsprüfung"]');
           if (robustness && robustness.scrollWidth > robustness.clientWidth + 1) errors.push('Robustness review exceeds its container');
           const decisionFields = root.querySelector('[data-testid="decision-profile-fields"]');
+          const bitcoinStrategy = root.querySelector('[aria-label="Bitcoin-Strategie"]');
+          if (bitcoinStrategy && bitcoinStrategy.scrollWidth > bitcoinStrategy.clientWidth + 1) errors.push('Bitcoin strategy exceeds its container');
+          if (bitcoinStrategy && !bitcoinStrategy.closest('details[data-testid^="investor-facts-"]'))
+            errors.push('Bitcoin strategy is outside the asset facts');
           if (decisionFields && decisionFields.scrollWidth > decisionFields.clientWidth + 1) errors.push('Decision profile exceeds its container');
           const decisionLabels = [...(decisionFields?.querySelectorAll('.decision-fields > label') || [])];
           for (let index = 1; index < decisionLabels.length; index++) {
@@ -96,6 +100,9 @@ async function checkInChromium(html, output) {
           });
           document.querySelectorAll('[data-testid="asset-research-status"]').forEach(status => {
             if (status.scrollWidth > status.clientWidth + 1) errors.push('Asset research status exceeds its container');
+          });
+          root.querySelectorAll('ul[aria-label="Online-Suchquellen"] > li').forEach(source => {
+            if (source.scrollWidth > source.clientWidth + 1) errors.push('Online-Suchquelle überschreitet ihre Zeilenbreite');
           });
           for (const research of root.querySelectorAll('details[data-testid^="asset-research-details-"]')) {
             const panel = research.parentElement.getBoundingClientRect();
@@ -184,6 +191,9 @@ async function checkInChromium(html, output) {
           await scrollToSection('[data-testid="decision-profile-fields"]');
           const decisionScreenshot = await window.webContents.capturePage();
           fs.writeFileSync(path.join(output, 'decision-profile-900' + suffix + '.png'), decisionScreenshot.toPNG());
+          await scrollToSection('[aria-label="Bitcoin-Strategie"]');
+          const bitcoinScreenshot = await window.webContents.capturePage();
+          fs.writeFileSync(path.join(output, 'bitcoin-strategy-900' + suffix + '.png'), bitcoinScreenshot.toPNG());
           await scrollToSection('section:has(> div > details[data-testid^="asset-research-details-"])');
           const assetResearchScreenshot = await window.webContents.capturePage();
           fs.writeFileSync(path.join(output, 'asset-research-900' + suffix + '.png'), assetResearchScreenshot.toPNG());
@@ -257,7 +267,7 @@ async function buildAndCheck() {
     import { setupStore } from './src/app/store';
     import PortfolioAnalysis from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
     import { AIConnectionSettings } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
-    import { AssetResearchIndicator, PrimaryDocumentsIndicator } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
+    import { AssetResearchIndicator, PrimaryDocumentsIndicator, ResearchSourceList } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
     import CreateAndEditAssetOverlay from './src/app/routes/routes/AssetsRoute/components/CreateAndEditAssetOverlay';
     import TradeRepublicOrderList, { TradeRepublicOrderSyncStatus } from './src/app/components/TradeRepublicOrderList';
     import * as appStateReducer from './src/app/store/appState/appState.reducer';
@@ -269,6 +279,7 @@ async function buildAndCheck() {
     import { etfReturnForecastFixture } from './src/testing/fixtures/etfHistory';
     export function render(provider) {
       localStorage.setItem('finpal.portfolioAnalysis.profile.v1', JSON.stringify({ goal: 'growth', risk: 'high', horizonYears: '10', buyBudget: '1000',
+        bitcoinStrategy: { bitcoinMaxWeightPercent: '4', bitcoinStressDeclinePercent: '75', confirmedAt: new Date().toISOString() },
         decisionDetails: { reserveEUR: '300', plannedWithdrawalsEUR: '200', externalAssetsEUR: '123456789.99', liabilitiesEUR: '12345678', monthlySurplusEUR: '-100.50',
           lossCapacityUnit: 'percent', lossCapacityPercent: '100', tolerableDrawdownPercent: '25', experience: 'experienced', notes: 'LongPersonalPlanningNote'.repeat(30), confirmedAt: new Date().toISOString() } }));
       const assets = [{ ID: 1, name: 'LongAssetName'.repeat(12), type: 'Crypto', symbol: 'BTC',
@@ -315,6 +326,15 @@ async function buildAndCheck() {
         appState: { ...state.appState, database: 'layout-fixture' },
         portfolioAnalysis: { ...state.portfolioAnalysis, provider, result } });
       const loaded = Date.now() - 3600000;
+      const evaluatedSource = { title: 'AusgewerteterSuchtreffer'.repeat(12), url: 'https://example.com/search-hit' };
+      const openSource = { title: 'Artikel mit offenem Befund', url: 'https://example.com/pending' };
+      const researchStatus = { assetId: 1, fetchedAt: new Date(loaded).toISOString(),
+        expiresAt: new Date(loaded + 86400000).toISOString(), discoveryExpiresAt: new Date(loaded + 86400000).toISOString(),
+        sources: [evaluatedSource, openSource],
+        sourceFindings: [{ sourceUrl: evaluatedSource.url, text: 'Der Originalartikel liefert einen belegten Befund.',
+          sources: [{ title: 'Originalveröffentlichung', url: 'https://example.org/article' }] }],
+        sourceEvaluationIssues: [{ source: openSource, reason: 'Artikel identifiziert. Der Text war nicht zugänglich.' }],
+      };
       return renderToStaticMarkup(<Provider store={store}><div data-testid="portfolio-analysis"><PortfolioAnalysis standalone priceUpdatedAt={null} />
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
           <article className="min-w-0 rounded-lg border border-white/10 p-4">
@@ -327,7 +347,8 @@ async function buildAndCheck() {
           </article>
         </div>
         <section aria-label="Webrecherche Layoutprüfung" className="min-w-0 space-y-3 rounded-lg border border-white/10 p-4">
-          <AssetResearchIndicator status={{ assetId: 1, fetchedAt: new Date(loaded).toISOString(), expiresAt: new Date(loaded + 86400000).toISOString() }} now={Date.now()} />
+          <AssetResearchIndicator status={researchStatus} now={Date.now()} />
+          <ResearchSourceList status={researchStatus} now={Date.now()} openSource={() => {}} />
           <AssetResearchIndicator status={{ assetId: 2, fetchedAt: null, expiresAt: null }} now={Date.now()} />
         </section>
         <div data-testid="loading-primary-documents">

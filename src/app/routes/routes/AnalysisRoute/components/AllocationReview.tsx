@@ -25,6 +25,12 @@ export function AssetOptimizationDetails({ plan, allocationKey, assetType, unhel
   const robust = plan?.optimization?.robust;
   const estimate = robust?.estimates.find(e => e.key === allocationKey);
   const scenarioTrade = robust?.scenarioTrades.find(t => t.key === allocationKey);
+  const frozenWithoutInputs = !!position && plan?.status === 'calculated' && !scenarioTrade
+    && position.amountEUR === null && position.currentValueEUR !== null
+    && plan.optimization?.unresolvedKeys?.includes(allocationKey);
+  const netPortfolioValue = plan ? plan.totalValueEUR - plan.feesEUR : 0;
+  const projectedWeight = frozenWithoutInputs && position.currentValueEUR !== null && netPortfolioValue > 0
+    ? position.currentValueEUR / netPortfolioValue * 100 : position?.projectedWeightPercent ?? null;
   const sourceLabel = !position ? 'Kein aktueller Bestand'
     : assetType === 'Bond' && !forecast ? 'Unverändert: Anleiheprognose fehlt'
     : reviewedUnavailable ? 'Geprüft: Prognosedaten nicht verfügbar'
@@ -101,13 +107,16 @@ export function AssetOptimizationDetails({ plan, allocationKey, assetType, unhel
       ? 'ETF-Historienmodell nicht vollständig verfügbar: Bestätigte Historienkennung, mindestens fünf Jahre bereinigte Handelstagskurse mit passender Währung und EUR-Risikodaten erforderlich. Keine Ersatzprognose geschätzt.'
       : 'Keine vollständige belegte 12-Monats-Prognose und Volatilität vorhanden.'}</p>}
     {position && <><div className="space-y-1.5">
-      <p className="m-0 font-semibold text-gray-200">Zielgewicht im Portfolio</p>
+      <p className="m-0 font-semibold text-gray-200">{frozenWithoutInputs ? 'Anteil am Portfolio' : 'Zielgewicht im Portfolio'}</p>
       <dl className="m-0 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">Aktuell</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{percent(position.currentWeightPercent)}</dd></div>
-        <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">{robust?.decisionStatus === 'review-required' ? 'Szenarioziel' : 'Ziel'}</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{percent(position.targetWeight?.percent ?? null)}</dd></div>
-        <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">Zielband</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{position.targetWeight ? `${percent(position.targetWeight.minPercent)} – ${percent(position.targetWeight.maxPercent)}` : 'Ungeklärt'}</dd></div>
-        <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">Nach Umsetzung</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{percent(position.projectedWeightPercent)}</dd></div>
+        {!frozenWithoutInputs && <>
+          <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">{robust?.decisionStatus === 'review-required' ? 'Szenarioziel' : 'Ziel'}</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{percent(position.targetWeight?.percent ?? null)}</dd></div>
+          <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">Zielband</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{position.targetWeight ? `${percent(position.targetWeight.minPercent)} – ${percent(position.targetWeight.maxPercent)}` : 'Ungeklärt'}</dd></div>
+        </>}
+        <div className="min-w-0 rounded bg-slate-950/25 p-2"><dt className="text-gray-400">Nach Umsetzung</dt><dd className="m-0 mt-0.5 break-words font-semibold text-white">{percent(projectedWeight)}</dd></div>
       </dl>
+      {frozenWithoutInputs && <p className="m-0 text-gray-400">Positionswert bleibt bei {euros(position.currentValueEUR)}. Gebühren für andere Modelltrades können den Portfolioanteil verändern.</p>}
     </div>
     <div className={`min-w-0 space-y-1.5 rounded border p-3 ${robust?.decisionStatus === 'review-required' || position.action === 'Prüfen'
       ? 'border-amber-300/25 bg-amber-500/5' : 'border-white/10 bg-slate-950/20'}`}>

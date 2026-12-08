@@ -355,6 +355,9 @@ export function buildRobustForecastAllocation(request: PortfolioAnalysisRequest,
       trade.reason = 'Modellszenario, Entscheidung offen: ' + details.reviewReasons.filter(reason => reason.startsWith(trade.name + ':') || !plan.positions.some(p => reason.startsWith(p.name + ':'))).slice(0, 4).join(' ') + ' Abhängige Käufe und Verkäufe werden gemeinsam zurückgestellt; die vollständigen Gründe stehen in der Entscheidungsprüfung.';
     }
     plan.feesEUR = 0; plan.projectedCashEUR = request.profile.buyBudget;
+    for (const position of plan.positions) {
+      if (plan.optimization?.unresolvedKeys?.includes(position.key)) position.projectedWeightPercent = position.currentWeightPercent;
+    }
     plan.cashTargetPercent = 100 * request.profile.buyBudget / plan.totalValueEUR;
     plan.optimization!.expectedReturnPercent = null; plan.optimization!.expectedGainEUR = null; plan.optimization!.riskProxyPercent = null;
   } else if (decisions) {

@@ -19,18 +19,20 @@ import TradeDecisionReview from './TradeDecisionReview';
 import AllocationReview, { AssetOptimizationDetails } from './AllocationReview';
 import InvestorFactsEditor, { AssetFactsEditor } from './InvestorFactsEditor';
 import DecisionProfileEditor from './DecisionProfileEditor';
-import { parseDecisionDetails, protectedCashEUR, type DecisionForm } from '../../../../utils/decisionProfile';
+import { bitcoinStrategyFields, parseDecisionDetails, protectedCashEUR, type DecisionForm } from '../../../../utils/decisionProfile';
 import { useInvestorFacts } from '../../../../utils/useInvestorFacts';
 import { isCurrentlyHeldAsset, realEstateEquityEUR } from '../../../../utils/heldAssets';
 import { buildInvestorContext } from '../../../../utils/investorFacts';
-import { allocationCandidateKey } from '../../../../utils/portfolioAllocation';
+import { allocationCandidateKey, calculateExposureStress } from '../../../../utils/portfolioAllocation';
+import { isBitcoinResearchPosition } from '../../../../utils/portfolioResearch';
 import { assetDataBlocker, type FundamentalRiskAssessment } from '../../../../utils/robustForecastModel';
-import { displayResearchSourceTitle } from '../../../../utils/researchSourceLabel';
+import { displayResearchSourceTitle, isResearchNavigationLink, researchSourceAddress } from '../../../../utils/researchSourceLabel';
 
 export const ANALYSIS_PROFILE_KEY = 'finpal.portfolioAnalysis.profile.v1';
 export const ANALYSIS_REASONING_KEY = 'finpal.portfolioAnalysis.reasoning.v1';
 export const ANALYSIS_MODEL_KEY = 'finpal.portfolioAnalysis.model.v1';
-type ProfileForm = { goal: string; risk: string; horizonYears: string; buyBudget: string; decisionDetails?: DecisionForm };
+type BitcoinStrategyForm = Pick<DecisionForm, keyof typeof bitcoinStrategyFields | 'confirmedAt'>;
+type ProfileForm = { goal: string; risk: string; horizonYears: string; buyBudget: string; decisionDetails?: DecisionForm; bitcoinStrategy?: BitcoinStrategyForm };
 const emptyProfile: ProfileForm = { goal: '', risk: '', horizonYears: '', buyBudget: '0' };
 const inputClass = 'w-full rounded border border-white/15 bg-slate-900 px-3 py-2 text-sm text-white outline-none focus:border-indigo-400';
 const stageLabels: Record<PortfolioAnalysisProgress['stage'], string> = {
@@ -108,6 +110,7 @@ function assetReloadStatus(progress: PortfolioAnalysisProgress | null, targetAss
 }
 function duration(seconds: number) { return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'); }
 const euros = (amount: number) => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(amount);
+const formatExposurePercent = (amount: number) => new Intl.NumberFormat('de-DE', { maximumFractionDigits: 4 }).format(amount);
 const fundingLabels = { 'no-trades': 'Keine Käufe oder Verkäufe vorgeschlagen', unknown: 'Finanzierung ungeklärt', insufficient: 'Budget reicht nicht aus', conditional: 'Im Gebührenszenario gedeckt; Steuern und Spreads noch offen' };
 const emptyChatGpt: ChatGptStatus = { connected: false, accounts: [] };
 const actionOrder = { Prüfen: 0, Verkaufen: 1, Kaufen: 2, Halten: 3 };
@@ -121,19 +124,38 @@ function currentSearchDataMissing(status: AssetResearchStatus | undefined, now: 
     && (status.discoveryExpiresAt === null || Date.parse(status.discoveryExpiresAt) <= now);
 }
 
-function ResearchFinding({ status, now, openSource }: { status?: AssetResearchStatus; now: number;
+export function ResearchSourceList({ status, now, openSource }: { status?: AssetResearchStatus; now: number;
   openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void }) {
-  if (currentSearchDataMissing(status, now)) return <p className="mb-0 mt-2 text-xs font-semibold text-red-300">Blockiert · {MISSING_ONLINE_RESEARCH}</p>;
-  if (!status || status.discoveryExpiresAt === undefined) return null;
-  const finding = status.evaluation;
-  return finding ? <details className="mt-2 min-w-0 break-words text-xs text-gray-300">
-    <summary className="cursor-pointer font-semibold text-emerald-300">Inhaltlich ausgewertet am {formatSyncTime(finding.checkedAt)}</summary>
-    <p className="mb-1 whitespace-pre-wrap break-words">{finding.text}</p>
-    {!!finding.sources.length && <ul className="my-1 space-y-1">
-      {finding.sources.map(source => <li key={source.url}><a href={source.url} onClick={event => openSource(event, source.url)}
-        target="_blank" rel="noopener noreferrer" className="break-all text-indigo-300 underline">{source.title}</a></li>)}
-    </ul>}
-  </details> : <p className="mb-0 mt-2 text-xs text-gray-400">Aktuelle Suchdaten sind noch nicht inhaltlich ausgewertet.</p>;
+  if (!status?.sources?.length) return researchIsReusable(status, now)
+    ? <p className="m-0 text-xs text-gray-400">Bei dieser Suche wurden keine verwendbaren Quellen gefunden.</p> : null;
+  const stale = currentSearchDataMissing(status, now);
+  const findings = new Map((stale ? [] : status.sourceFindings ?? []).map(finding => [finding.sourceUrl, finding]));
+  const problems = new Map((stale ? [] : status.sourceEvaluationIssues ?? []).map(issue => [issue.source.url, issue.reason]));
+  return <ul aria-label="Online-Suchquellen" className="m-0 min-w-0 list-none divide-y divide-white/10 p-0 text-xs text-gray-300">
+    {status.sources.map(source => {
+      const finding = findings.get(source.url);
+      const problem = problems.get(source.url);
+      const reference = isResearchNavigationLink(source);
+      const sourceAddress = researchSourceAddress(source.url);
+      const citationAddresses = new Set(finding?.sources.map(citation => researchSourceAddress(citation.url)));
+      const text = finding?.text.replace(/\(\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\)\)|\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\)/g,
+        (citation, wrappedUrl, inlineUrl) => citationAddresses.has(researchSourceAddress(wrappedUrl ?? inlineUrl)) ? '' : citation).trim();
+      const relevance = finding && (finding.sources.length ? 'Ausgewertet · relevant' : 'Ausgewertet · nicht relevant');
+      const label = relevance ?? (problem ? 'Problem bei der Auswertung' : reference ? 'Verweis · nicht geprüft'
+        : stale ? 'Suchtreffer veraltet' : status.discoveryExpiresAt === undefined ? 'Recherchequelle' : 'Auswertung offen');
+      return <li key={source.url} className="min-w-0 space-y-1 py-2 [overflow-wrap:anywhere]">
+        <p className={`m-0 font-semibold ${problem ? 'text-amber-300' : finding?.sources.length ? 'text-emerald-300' : 'text-gray-400'}`}>{label}</p>
+        {problem && <p className="m-0 text-amber-200">{problem}</p>}
+        {text && <p className="m-0 whitespace-pre-wrap">{text}</p>}
+        <a href={source.url} onClick={event => openSource(event, source.url)} target="_blank" rel="noopener noreferrer"
+          className="text-indigo-300 underline">{displayResearchSourceTitle(source).replace(/ \(Link ungeprüft\)$/, '')}</a>
+        {finding?.sources.filter(citation => researchSourceAddress(citation.url) !== sourceAddress).map(citation =>
+          <p key={citation.url} className="m-0"><span className="text-gray-400">Beleg </span>
+            <a href={citation.url} onClick={event => openSource(event, citation.url)} target="_blank" rel="noopener noreferrer"
+              className="text-indigo-300 underline">{citation.title}</a></p>)}
+      </li>;
+    })}
+  </ul>;
 }
 
 export function AssetResearchIndicator({ status, now }: { status?: AssetResearchStatus; now: number }) {
@@ -617,9 +639,20 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
   const [savedProfile, setProfile] = useState<ProfileForm>(readProfile);
   const { totalLiquidity, totalIpoReservations } = useAppSelector(selectCashTotals);
   const profile = { ...savedProfile, buyBudget: String(totalLiquidity) };
+  const strategyHelpId = useId();
+  const bitcoinStrategy = parseDecisionDetails(profile.bitcoinStrategy);
+  const bitcoinCap = bitcoinStrategy?.bitcoinMaxWeightPercent;
+  const bitcoinDecline = bitcoinStrategy?.bitcoinStressDeclinePercent;
+  const validPercent = (percent?: number) => percent === undefined || percent >= 0 && percent <= 100;
+  const bitcoinStress = calculateExposureStress(positions, totalLiquidity, isBitcoinResearchPosition,
+    validPercent(bitcoinDecline) ? bitcoinDecline : undefined);
+  const strategyInvalid = !validPercent(bitcoinCap) || !validPercent(bitcoinDecline);
+  const capExceeded = bitcoinCap !== undefined && validPercent(bitcoinCap) && bitcoinStress.weightPercent !== null
+    && bitcoinStress.weightPercent > bitcoinCap + 1e-8;
+  const decisionDetails = parseDecisionDetails({ ...profile.bitcoinStrategy, ...profile.decisionDetails });
   const investmentProfile = (): InvestmentProfile => ({ goal: profile.goal, risk: profile.risk,
     horizonYears: Number(profile.horizonYears), buyBudget: totalLiquidity,
-    ...(parseDecisionDetails(profile.decisionDetails) ? { decisionDetails: parseDecisionDetails(profile.decisionDetails) } : {}),
+    ...(decisionDetails ? { decisionDetails } : {}),
   } as InvestmentProfile);
   const protectedCash = protectedCashEUR(investmentProfile());
   const [reasoningEffort, setReasoningEffortState] = useState<import('../../../../utils/portfolioAnalysis').ReasoningEffort>(() => {
@@ -756,7 +789,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
     try { localStorage.setItem(ANALYSIS_MODEL_KEY, value); }
     catch { setError('Die Modellauswahl konnte nicht dauerhaft gespeichert werden.'); }
   }
-  function updateProfile(key: keyof ProfileForm, value: string) {
+  function updateProfile<K extends keyof ProfileForm>(key: K, value: ProfileForm[K]) {
     const next = { ...profile, [key]: value };
     setProfile(next);
     try { localStorage.setItem(ANALYSIS_PROFILE_KEY, JSON.stringify(next)); }
@@ -877,13 +910,16 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       if (!asset) throw new Error('Das Asset ist nicht mehr im Portfolio vorhanden.');
       setResearchErrors(previous => { const next = { ...previous }; delete next[assetId]; return next; });
       try {
-        const { status } = await dispatch(refreshPortfolioResearch({ id: asset.id, name: asset.name, isin: asset.isin,
+        const { status, evaluationIssue } = await dispatch(refreshPortfolioResearch({ id: asset.id, name: asset.name, isin: asset.isin,
           symbol: asset.symbol, type: asset.type, ...(evaluate ? { evaluation: { provider, model, reasoningEffort } } : {}) })).unwrap();
         if (alive.current) {
           if (status) {
             setResearchStatus(previous => [...previous.filter(item => item.assetId !== status.assetId), status]);
             setNow(Date.now());
-            if (status.evaluation) setNotice(`Auswertung der Online-Suchtreffer für ${asset.name} gespeichert.`);
+            if (evaluationIssue && (!status.pendingEvaluationSources || status.sourceEvaluationIssues?.length !== status.pendingEvaluationSources))
+              setResearchErrors(previous => ({ ...previous, [assetId]: evaluationIssue }));
+            else if (!evaluationIssue && !status.pendingEvaluationSources && status.evaluation)
+              setNotice(`Auswertung der Online-Suchtreffer für ${asset.name} gespeichert.`);
           } else {
             setNotice(`Online-Recherche für ${asset.name} aktualisiert.${result ? ' Für eine neue Empfehlung das Asset erneut analysieren.' : ''}`);
           }
@@ -907,6 +943,51 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
       : 'Aktueller Bestand: 0. Die Anlageentscheidung steht bei der offenen Order.',
     risk: 'Kein assetbezogener KI-Risikotext verfügbar.', sourceIndexes: [],
   }) : [];
+  const bitcoinPositions = analysisPositions.filter(isBitcoinResearchPosition);
+  const bitcoinStrategyAssetId = (bitcoinPositions.find(position => position.shares > 0) ?? bitcoinPositions[0])?.id;
+  const bitcoinStrategyFieldsSection = (
+    <section aria-label="Bitcoin-Strategie" className="mt-3 min-w-0 rounded border border-white/15 p-3 text-xs text-gray-300">
+      <h3 className="mt-0 mb-2 text-sm font-bold">Bitcoin-Strategie</h3>
+      <div className="analysis-fields">
+        {(Object.keys(bitcoinStrategyFields) as (keyof typeof bitcoinStrategyFields)[]).map(key =>
+          <label key={key} className="flex min-w-0 flex-col justify-end">{bitcoinStrategyFields[key]}
+            <input className={`${inputClass} mt-1 min-w-0`} type="number" step="any" min={0} max={100}
+              aria-describedby={strategyHelpId} aria-invalid={!validPercent(bitcoinStrategy?.[key])}
+              value={profile.bitcoinStrategy?.[key] ?? ''} disabled={busy} onChange={event => {
+                const bitcoinStrategy = { ...profile.bitcoinStrategy, [key]: event.target.value, confirmedAt: new Date().toISOString() };
+                updateProfile('bitcoinStrategy', bitcoinStrategy.bitcoinMaxWeightPercent || bitcoinStrategy.bitcoinStressDeclinePercent
+                  ? bitcoinStrategy : undefined);
+              }} />
+          </label>)}
+      </div>
+      <p id={strategyHelpId} className="mt-2 mb-1 text-gray-400">Die Obergrenze gilt gemeinsam für direkt gehaltene Bitcoin im erfassten Portfolio einschließlich Cash. Leer lässt die Grenze offen. 0 % schließt Käufe aus. Änderungen werden sofort gespeichert.</p>
+      {strategyInvalid && <p className="my-1 text-amber-200">Bitte Werte zwischen 0 und 100 % eingeben.</p>}
+      <p className={`my-1 ${capExceeded ? 'text-amber-200' : ''}`}>Aktueller Bitcoin-Anteil: {bitcoinStress.weightPercent === null
+        ? 'nicht berechenbar bei fehlender EUR-Bewertung oder leerem Portfolio' : `${formatExposurePercent(bitcoinStress.weightPercent)} %`}.
+        {capExceeded && ' Die eingestellte Obergrenze ist überschritten.'}</p>
+      <p className="my-1"><strong>Verlustbeitrag des aktuellen Bestands:</strong> {bitcoinDecline === undefined
+        ? 'Kursrückgang für das Stressszenario eingeben.'
+        : bitcoinStress.lossEUR === null ? 'Mit den vorliegenden Angaben nicht berechenbar.'
+          : <>{euros(bitcoinStress.lossEUR)} Verlust · {bitcoinStress.lossPercentagePoints === null
+            ? 'Verlust in Prozentpunkten mangels vollständiger Portfoliobewertung unbekannt'
+            : `${formatExposurePercent(bitcoinStress.lossPercentagePoints)} Prozentpunkte des Portfoliowerts`}.</>}</p>
+      <p className="mb-0 mt-1 text-gray-400">Das Szenario ändert nur den Bitcoin-Kurs. Andere Positionen und Cash bleiben konstant.</p>
+    </section>
+  );
+
+  function renderAssetFacts(asset?: Asset) {
+    const facts = asset && investorFacts.assets[asset.ID];
+    if (!asset || !facts) return null;
+    return <div className="mt-3">
+      <AssetFactsEditor key={`${asset.ID}-${JSON.stringify(facts)}`} embedded busy={busy} asset={asset}
+        facts={facts} transactions={transactions} depotHistories={investorFacts.depotHistories}
+        depotTaxContexts={investorFacts.depotTaxContexts} onSave={value => saveInvestorFacts({ ...investorFacts,
+          assets: { ...investorFacts.assets, [asset.ID]: value } })}>
+        {asset.ID === bitcoinStrategyAssetId && bitcoinStrategyFieldsSection}
+      </AssetFactsEditor>
+    </div>;
+  }
+
   function renderOrderReview(assetId: number, order: TradeRepublicOpenOrder, riskStale = false, researchBlocker?: string) {
     if (researchBlocker) return <p className="text-xs text-red-300">Orderbewertung blockiert · {researchBlocker}</p>;
     const review = result?.openOrderReviews?.find(item => item.assetId === assetId && item.orderBasis === orderBasis(order));
@@ -1110,12 +1191,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               <section aria-label={`Noch kein Analyseergebnis für ${position.name}`} className="mt-3 rounded border border-white/10 bg-slate-950/25 p-3 text-xs text-gray-400">
                 Noch kein KI-Analyseergebnis vorhanden.
               </section>
-              {asset && investorFacts.assets[asset.ID] && <div className="mt-3">
-                <AssetFactsEditor key={`${asset.ID}-${JSON.stringify(investorFacts.assets[asset.ID])}`} embedded busy={busy} asset={asset}
-                  facts={investorFacts.assets[asset.ID]} transactions={transactions} depotHistories={investorFacts.depotHistories}
-                  depotTaxContexts={investorFacts.depotTaxContexts} onSave={value => saveInvestorFacts({ ...investorFacts,
-                    assets: { ...investorFacts.assets, [asset.ID]: value } })} />
-              </div>}
+              {renderAssetFacts(asset)}
               <section className="mt-3" aria-label={`Online-Recherche für ${position.name}`}>
                 <AssetResearchIndicator status={research} now={now} />
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -1126,7 +1202,9 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                 </div>
                 {progress?.stage === 'semantic-research' && progress.activeAssetId === position.id
                   && <p role="status" className="mb-0 mt-2 text-xs text-sky-200">Suchtreffer werden ausgewertet.</p>}
-                <ResearchFinding status={research} now={now} openSource={openSource} />
+                {currentSearchDataMissing(research, now) && <p className="mb-0 mt-2 text-xs font-semibold text-red-300">Blockiert · {MISSING_ONLINE_RESEARCH}</p>}
+                <ResearchSourceList status={research} now={now} openSource={openSource} />
+                {researchErrors[position.id] && <p role="alert" className="mb-0 mt-2 break-words text-xs text-red-300">{researchErrors[position.id]}</p>}
               </section>
             </article>;
           })}
@@ -1238,12 +1316,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                   </div>
                 </details>}
               </section>
-              {asset && investorFacts.assets[asset.ID] && <div className="mt-3">
-                <AssetFactsEditor key={`${asset.ID}-${JSON.stringify(investorFacts.assets[asset.ID])}`} embedded busy={busy} asset={asset}
-                  facts={investorFacts.assets[asset.ID]} transactions={transactions} depotHistories={investorFacts.depotHistories}
-                  depotTaxContexts={investorFacts.depotTaxContexts} onSave={value => saveInvestorFacts({ ...investorFacts,
-                    assets: { ...investorFacts.assets, [asset.ID]: value } })} />
-              </div>}
+              {renderAssetFacts(asset)}
               {showGeneralProgress && <div role="status" data-testid={`asset-reload-status-${rec.assetId}`} className="my-2 flex min-w-0 items-center gap-2 break-words rounded border border-sky-400/25 bg-sky-500/10 px-2 py-1.5 text-xs text-sky-200">
                 <Spinner size={14} /> <span><span className="font-semibold">Aktueller Schritt für {assetName}:</span> {assetProgress.message}. Die bisherige KI-Begründung bleibt oben sichtbar.</span>
               </div>}
@@ -1285,11 +1358,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                           : <AssetResearchIndicator status={research} now={now} />}
                       {research?.text && !reusable && <p className="m-0 text-xs text-amber-200">Vorherige Suchdaten; nicht mehr aktuell.</p>}
                       {research?.text && <p className="m-0 whitespace-pre-wrap break-words text-xs text-gray-300">{research.text}</p>}
-                      {!!research?.sources?.length && <div className="flex min-w-0 flex-col items-start gap-2" aria-label={`Online-Suchquellen für ${assetName}`}>
-                        {research.sources.map(source => <a key={source.url} href={source.url} onClick={e => openSource(e, source.url)} target="_blank" rel="noopener noreferrer" className="max-w-full break-all text-xs text-indigo-300 underline">{displayResearchSourceTitle(source)}</a>)}
-                      </div>}
-                      {!!research?.sources?.length && <p className="m-0 text-xs text-gray-400">Links können automatisch erzeugt sein; ihre Erreichbarkeit und inhaltliche Eignung wurden nicht geprüft.</p>}
-                      {!refreshingResearch && reusable && !research?.sources?.length && <p className="m-0 text-xs text-gray-400">Bei dieser Suche wurden keine verwendbaren Quellen gefunden.</p>}
+                      {(!refreshingResearch || !!research?.sources?.length) && <ResearchSourceList status={research} now={now} openSource={openSource} />}
                     </div>
                   </details>
                   <div className="col-start-1 row-start-2 mt-2 flex min-w-0 flex-wrap gap-2 @lg/research:col-start-2 @lg/research:row-start-1 @lg/research:mt-0">
@@ -1301,7 +1370,7 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                       onClick={() => refreshResearch(rec.assetId, true)}>Suchtreffer auswerten</Button>
                   </div>
                 </div>
-                <ResearchFinding status={research} now={now} openSource={openSource} />
+                {searchDataMissing && <p className="mb-0 mt-2 text-xs font-semibold text-red-300">Blockiert · {MISSING_ONLINE_RESEARCH}</p>}
                 {savedRisk?.onlineResearchMissing && !searchDataMissing && research?.discoveryExpiresAt && <p className="mb-0 mt-2 text-xs text-amber-200">Suchdaten sind wieder aktuell. Die Entscheidung bleibt bis zur erneuten Analyse blockiert.</p>}
                 {!refreshingResearch && researchErrors[rec.assetId] && <p role="alert" className="mb-0 mt-2 break-words text-xs text-red-300">{researchErrors[rec.assetId]}</p>}
               </section>

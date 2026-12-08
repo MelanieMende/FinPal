@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Button, Icon } from '@blueprintjs/core';
 import { bitcoinProductDocumentsReviewExpiresAt, currentBitcoinProductDocumentsReview, resolveTaxContext, hasAssetTaxOverride, type DepotTaxConfirmation } from '../../../../utils/investorFacts';
 import { resolveAcquisitionHistory, missingAssetAnalysisFacts, depotHistoryKey, hasAssetHistoryOverride, validAssetInvestorFacts, validCustody, validFactDate,
@@ -22,9 +22,9 @@ function CustodyFields({ value, onChange }: { value: CustodyFact; onChange: (v: 
   </div>;
 }
 
-export function AssetFactsEditor({ asset, facts, transactions, depotHistories, depotTaxContexts, onSave, busy = false, embedded = false }: {
+export function AssetFactsEditor({ asset, facts, transactions, depotHistories, depotTaxContexts, onSave, busy = false, embedded = false, children }: {
   asset: Asset; facts: AssetInvestorFacts; transactions: Transaction[]; depotHistories: InvestorFacts['depotHistories']; depotTaxContexts: InvestorFacts['depotTaxContexts']; onSave: (v: AssetInvestorFacts) => void;
-  busy?: boolean; embedded?: boolean;
+  busy?: boolean; embedded?: boolean; children?: ReactNode;
 }) {
   const [draft, setDraft] = useState(facts);
   const [target, setTarget] = useState(facts.targetWeight ? String(facts.targetWeight.percent) : '');
@@ -123,6 +123,7 @@ export function AssetFactsEditor({ asset, facts, transactions, depotHistories, d
       {facts.confirmedAt && <p className="text-gray-400">Bestätigt am {new Date(facts.confirmedAt).toLocaleString('de-DE')}</p>}
       {!facts.confirmedAt && facts.custody.source === 'user-confirmed' && <p className="text-gray-400">Verwahranbieter gemäß deiner Angabe vorbelegt; weitere Angaben sind noch unbestätigt.</p>}
     </fieldset>
+    {children}
   </details>;
 }
 

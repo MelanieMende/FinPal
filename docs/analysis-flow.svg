@@ -79,7 +79,7 @@
   <rect x="780" y="522" width="360" height="84" rx="14" class="research"/>
   <text x="960" y="550" text-anchor="middle" class="node-title">Online-Recherche</text>
   <text x="960" y="574" text-anchor="middle" class="small">Aktuelle Treffer erfassen und Inhalte vergleichen</text>
-  <text x="960" y="594" text-anchor="middle" class="small">Entfallene Treffer aussortieren</text>
+  <text x="960" y="594" text-anchor="middle" class="small">Verweise einbeziehen · Links nach Vorgabe filtern</text>
 
   <path d="M600 486 V594" class="edge"/>
   <text x="620" y="530" class="edge-label">Ja</text>
@@ -109,13 +109,23 @@
   <text x="220" y="687" text-anchor="middle" class="small">UI zeigt Grund · kein Forecast oder Trade</text>
   <text x="220" y="707" text-anchor="middle" class="small">Recherche neu laden, dann erneut auswerten</text>
   <rect x="780" y="805" width="400" height="86" rx="14" class="research"/>
-  <rect x="1112" y="812" width="54" height="20" rx="10" class="ai-badge"/>
-  <text x="1139" y="826" text-anchor="middle" class="ai-badge-text">KI</text>
-  <text x="970" y="835" text-anchor="middle" class="node-title">Einzelne Quelle inhaltlich prüfen</text>
-  <text x="980" y="854" text-anchor="middle" class="small">Originalbeleg auch über sichtbare Artikelüberschrift prüfen</text>
-  <text x="980" y="871" text-anchor="middle" class="small">Relevanz oder offenen Grund je Quelle speichern</text>
+  <text x="980" y="835" text-anchor="middle" class="node-title">Kurse und Fondsprofile direkt prüfen</text>
+  <text x="980" y="857" text-anchor="middle" class="small">ISIN, Börsenkürzel und Anteilsklasse abgleichen</text>
+  <text x="980" y="877" text-anchor="middle" class="small">Bestätigte Kurs- oder Profildaten am Link anzeigen</text>
+  <path d="M1180 846 H1228" class="edge"/>
+  <text x="1425" y="792" text-anchor="middle" class="edge-label">Keine bestätigten Daten oder andere Quelle</text>
+  <rect x="1230" y="805" width="390" height="115" rx="14" class="research"/>
+  <rect x="1552" y="812" width="54" height="20" rx="10" class="ai-badge"/>
+  <text x="1579" y="826" text-anchor="middle" class="ai-badge-text">KI</text>
+  <text x="1415" y="835" text-anchor="middle" class="node-title">Quelle inhaltlich prüfen</text>
+  <text x="1425" y="854" text-anchor="middle" class="small">Fehlt Volltext, weitere Nachdrucke suchen</text>
+  <text x="1425" y="870" text-anchor="middle" class="small">Metadaten oder sichtbaren Titel, Autor und Datum prüfen</text>
+  <text x="1425" y="885" text-anchor="middle" class="small">Sichtbaren Volltext an KI geben oder Artikel-URL öffnen</text>
+  <text x="1425" y="900" text-anchor="middle" class="small">Unklares Zitat: URL erneut prüfen, bei Bedarf weitersuchen</text>
+  <text x="1425" y="915" text-anchor="middle" class="small">Fehlender Text oder mehrdeutige Zuordnung bleibt offen</text>
   <path d="M220 891 V924 H600" class="connector"/>
   <path d="M980 891 V924 H600" class="connector"/>
+  <path d="M1425 920 V924 H980" class="connector"/>
   <path d="M600 924 V978" class="edge"/>
   <text x="621" y="946" class="small">Nur relevante Quellen und Befunde weitergeben</text>
   <text x="621" y="965" class="small">Offene Quellen mit Grund anzeigen · Teilbefunde nutzen</text>
@@ -124,8 +134,8 @@
   <rect x="1230" y="622" width="390" height="130" rx="14" class="manual"/>
   <text x="1250" y="650" class="node-title">Suchtreffer auswerten</text>
   <text x="1250" y="674" class="small">Je Asset aus der Karte, auch ohne früheres Ergebnis</text>
-  <text x="1250" y="696" class="small">Nur aktuelle Suchdaten aus dem Cache auswerten</text>
-  <text x="1250" y="718" class="small">Befund und offene Gründe direkt über dem Trefferlink</text>
+  <text x="1250" y="696" class="small">Nutzt denselben Prüfweg wie die Gesamtanalyse</text>
+  <text x="1250" y="718" class="small">Befund oder Grund der offenen KI-Auswertung am Link</text>
   <text x="1250" y="740" class="small">Blockierte Entscheidung bei erneuter Analyse prüfen</text>
 
   <g transform="translate(0 300)">

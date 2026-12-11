@@ -26,7 +26,7 @@ import { buildInvestorContext } from '../../../../utils/investorFacts';
 import { allocationCandidateKey, calculateExposureStress } from '../../../../utils/portfolioAllocation';
 import { isBitcoinResearchPosition } from '../../../../utils/portfolioResearch';
 import { assetDataBlocker, type FundamentalRiskAssessment } from '../../../../utils/robustForecastModel';
-import { displayResearchSourceTitle, isResearchNavigationLink, researchSourceAddress } from '../../../../utils/researchSourceLabel';
+import { displayResearchIssue, displayResearchSourceTitle, isResearchNavigationLink, researchSourceAddress } from '../../../../utils/researchSourceLabel';
 
 export const ANALYSIS_PROFILE_KEY = 'finpal.portfolioAnalysis.profile.v1';
 export const ANALYSIS_REASONING_KEY = 'finpal.portfolioAnalysis.reasoning.v1';
@@ -124,28 +124,70 @@ function currentSearchDataMissing(status: AssetResearchStatus | undefined, now: 
     && (status.discoveryExpiresAt === null || Date.parse(status.discoveryExpiresAt) <= now);
 }
 
-export function ResearchSourceList({ status, now, openSource }: { status?: AssetResearchStatus; now: number;
+function ResearchEvaluationStatus({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return <span data-testid="pending-research-sources" className="min-w-0 break-words rounded bg-amber-500/10 px-2 py-0.5 text-xs font-semibold text-amber-200">
+    Auswertung offen · {count} {count === 1 ? 'Quelle' : 'Quellen'}
+  </span>;
+}
+
+export function AssetResearchSummary({ status, now, refreshing, evaluating }: { status?: AssetResearchStatus; now: number;
+  refreshing: boolean; evaluating: boolean }) {
+  const reusable = researchIsReusable(status, now);
+  const startupState = status?.startupRefresh?.state;
+  const running = refreshing || evaluating;
+  const pending = reusable && !running ? status?.pendingEvaluationSources ?? 0 : 0;
+  const current = reusable && startupState !== 'queued' && startupState !== 'failed';
+  const color = running ? 'text-sky-200' : current && !pending ? 'text-emerald-300' : 'text-amber-300';
+  const label = evaluating ? 'wird ausgewertet' : refreshing ? 'wird neu geladen'
+    : startupState === 'queued' ? 'wartet auf Aktualisierung' : startupState === 'failed' ? 'Aktualisierung fehlgeschlagen'
+      : !reusable ? 'muss neu geladen werden' : startupState === 'reused' ? 'gültig · aus Cache'
+        : startupState === 'updated' ? 'gültig · neu recherchiert' : 'gültig';
+  return <summary className={`col-start-1 row-start-1 flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${color}`}>
+    {running ? <Spinner size={14} />
+      : <Icon icon={pending ? 'warning-sign' : current ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" className="shrink-0" />}
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="min-w-0 break-words">Online-Recherche: {label}</span>
+      <ResearchEvaluationStatus count={pending} />
+    </span>
+    <Icon icon="chevron-right" size={12} aria-hidden="true" className="ml-auto shrink-0 text-gray-500 transition-transform group-open:rotate-90" />
+  </summary>;
+}
+
+function revealResearchDetails(details: HTMLDetailsElement | null) {
+  if (details) details.open = true;
+}
+
+export function ResearchSourceList({ status, now, activeSource, openSource }: { status?: AssetResearchStatus; now: number;
+  activeSource?: PortfolioAnalysisProgress['activeResearchSource'];
   openSource: (event: React.MouseEvent<HTMLAnchorElement>, url: string) => void }) {
-  if (!status?.sources?.length) return researchIsReusable(status, now)
+  const savedSources = status?.sources ?? [];
+  const sources = activeSource && !savedSources.some(source => source.url === activeSource.url)
+    ? [...savedSources, activeSource] : savedSources;
+  if (!sources.length) return researchIsReusable(status, now)
     ? <p className="m-0 text-xs text-gray-400">Bei dieser Suche wurden keine verwendbaren Quellen gefunden.</p> : null;
   const stale = currentSearchDataMissing(status, now);
-  const findings = new Map((stale ? [] : status.sourceFindings ?? []).map(finding => [finding.sourceUrl, finding]));
-  const problems = new Map((stale ? [] : status.sourceEvaluationIssues ?? []).map(issue => [issue.source.url, issue.reason]));
+  const findings = new Map((stale ? [] : status?.sourceFindings ?? []).map(finding => [finding.sourceUrl, finding]));
+  const problems = new Map((stale ? [] : status?.sourceEvaluationIssues ?? []).map(issue => [issue.source.url, issue.reason]));
   return <ul aria-label="Online-Suchquellen" className="m-0 min-w-0 list-none divide-y divide-white/10 p-0 text-xs text-gray-300">
-    {status.sources.map(source => {
-      const finding = findings.get(source.url);
-      const problem = problems.get(source.url);
+    {sources.map(source => {
+      const evaluating = source.url === activeSource?.url;
+      const finding = evaluating ? undefined : findings.get(source.url);
+      const problem = evaluating ? undefined : problems.get(source.url);
       const reference = isResearchNavigationLink(source);
       const sourceAddress = researchSourceAddress(source.url);
       const citationAddresses = new Set(finding?.sources.map(citation => researchSourceAddress(citation.url)));
       const text = finding?.text.replace(/\(\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\)\)|\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\)/g,
         (citation, wrappedUrl, inlineUrl) => citationAddresses.has(researchSourceAddress(wrappedUrl ?? inlineUrl)) ? '' : citation).trim();
-      const relevance = finding && (finding.sources.length ? 'Ausgewertet · relevant' : 'Ausgewertet · nicht relevant');
-      const label = relevance ?? (problem ? 'Problem bei der Auswertung' : reference ? 'Verweis · nicht geprüft'
-        : stale ? 'Suchtreffer veraltet' : status.discoveryExpiresAt === undefined ? 'Recherchequelle' : 'Auswertung offen');
+      const relevance = finding && (finding.verifiedMarketHistory ? 'Durch Marktdaten bestätigt'
+        : finding.sources.length ? 'Ausgewertet · relevant' : 'Ausgewertet · nicht relevant');
+      const label = relevance ?? (problem ? 'KI-Auswertung offen' : stale ? 'Suchtreffer veraltet'
+        : reference ? 'Verweis · Auswertung offen' : status?.discoveryExpiresAt === undefined ? 'Recherchequelle' : 'Auswertung offen');
       return <li key={source.url} className="min-w-0 space-y-1 py-2 [overflow-wrap:anywhere]">
-        <p className={`m-0 font-semibold ${problem ? 'text-amber-300' : finding?.sources.length ? 'text-emerald-300' : 'text-gray-400'}`}>{label}</p>
-        {problem && <p className="m-0 text-amber-200">{problem}</p>}
+        {evaluating
+          ? <p role="status" className="m-0 font-semibold text-sky-200">Wird gerade ausgewertet</p>
+          : <p className={`m-0 font-semibold ${problem ? 'text-amber-300' : finding?.sources.length ? 'text-emerald-300' : 'text-gray-400'}`}>{label}</p>}
+        {problem && <p className="m-0 text-amber-200">{displayResearchIssue(problem)}</p>}
         {text && <p className="m-0 whitespace-pre-wrap">{text}</p>}
         <a href={source.url} onClick={event => openSource(event, source.url)} target="_blank" rel="noopener noreferrer"
           className="text-indigo-300 underline">{displayResearchSourceTitle(source).replace(/ \(Link ungeprüft\)$/, '')}</a>
@@ -161,7 +203,7 @@ export function ResearchSourceList({ status, now, openSource }: { status?: Asset
 export function AssetResearchIndicator({ status, now }: { status?: AssetResearchStatus; now: number }) {
   const reusable = researchIsReusable(status, now);
   return <p data-testid="asset-research-status" className={`m-0 min-w-0 break-words text-xs ${reusable ? 'text-sky-200' : 'text-gray-400'}`}>
-    Online-Recherche (Suchdaten, getrennt von Primärberichten): {status?.startupRefresh?.state === 'searching' ? 'Online-Recherche wird ausgeführt.'
+    {status?.startupRefresh?.state === 'searching' ? 'Online-Recherche wird ausgeführt.'
       : status?.startupRefresh?.state === 'queued' ? 'Die Recherche beim App-Start wartet auf ihren Start.'
       : status?.startupRefresh?.state === 'failed' ? `Aktualisierung beim App-Start fehlgeschlagen. ${status.startupRefresh.error ?? ''} Bisherige Suchdaten bleiben erhalten.`
       : reusable
@@ -1184,6 +1226,8 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
           {analysisPositions.map(position => {
             const asset = assets.find(item => item.ID === position.id);
             const research = researchStatus.find(status => status.assetId === position.id);
+            const activeSource = progress?.activeAssetId === position.id ? progress.activeResearchSource : undefined;
+            const evaluatingResearch = !!activeSource || (progress?.stage === 'semantic-research' && progress.activeAssetId === position.id);
             return <article key={position.id} className="min-w-0 rounded-lg border border-white/10 p-4">
               <p className="m-0 break-words text-sm font-bold text-white">{position.name}</p>
               <TradeRepublicOrderList orders={openOrders.byAsset.get(position.id)} fetchedAt={openOrders.fetchedAt}
@@ -1193,17 +1237,21 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               </section>
               {renderAssetFacts(asset)}
               <section className="mt-3" aria-label={`Online-Recherche für ${position.name}`}>
-                <AssetResearchIndicator status={research} now={now} />
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <AssetResearchIndicator status={research} now={now} />
+                  {!evaluatingResearch && research?.startupRefresh?.state !== 'searching' && researchIsReusable(research, now)
+                    && <ResearchEvaluationStatus count={research?.pendingEvaluationSources ?? 0} />}
+                </div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <Button small icon="refresh" disabled={busy} aria-label={`Online-Recherche für Asset ${position.id} neu laden`}
                     onClick={() => refreshResearch(position.id)}>Recherche neu laden</Button>
                   <Button small icon="refresh" disabled={busy} aria-label={`Suchtreffer für Asset ${position.id} auswerten`}
                     onClick={() => refreshResearch(position.id, true)}>Suchtreffer auswerten</Button>
                 </div>
-                {progress?.stage === 'semantic-research' && progress.activeAssetId === position.id
+                {evaluatingResearch && !activeSource
                   && <p role="status" className="mb-0 mt-2 text-xs text-sky-200">Suchtreffer werden ausgewertet.</p>}
                 {currentSearchDataMissing(research, now) && <p className="mb-0 mt-2 text-xs font-semibold text-red-300">Blockiert · {MISSING_ONLINE_RESEARCH}</p>}
-                <ResearchSourceList status={research} now={now} openSource={openSource} />
+                <ResearchSourceList status={research} now={now} activeSource={activeSource} openSource={openSource} />
                 {researchErrors[position.id] && <p role="alert" className="mb-0 mt-2 break-words text-xs text-red-300">{researchErrors[position.id]}</p>}
               </section>
             </article>;
@@ -1265,12 +1313,13 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               const position = analysisPositions.find(item => item.id === rec.assetId);
               const orderOnly = position?.shares === 0;
               const research = researchStatus.find(item => item.assetId === rec.assetId);
+              const researchText = research?.text?.replace('Treffer sind Suchbelege und wurden nicht semantisch als Tatsachen oder Empfehlungen interpretiert.', '').trim();
               const searchDataMissing = currentSearchDataMissing(research, now);
               const reusable = researchIsReusable(research, now);
               const assetProgress = assetReloadStatus(progress, analysisState.targetAssetId, rec.assetId, reusable);
-              const evaluatingResearch = progress?.stage === 'semantic-research' && progress.activeAssetId === rec.assetId;
+              const activeSource = progress?.activeAssetId === rec.assetId ? progress.activeResearchSource : undefined;
+              const evaluatingResearch = !!activeSource || (progress?.stage === 'semantic-research' && progress.activeAssetId === rec.assetId);
               const refreshingResearch = !!assetProgress?.refreshingResearch || research?.startupRefresh?.state === 'searching';
-              const queuedResearch = research?.startupRefresh?.state === 'queued';
               const showGeneralProgress = assetProgress && !assetProgress.refreshingPrice && !assetProgress.refreshingForecast
                 && !assetProgress.refreshingResearch && !assetProgress.refreshingRisk;
               const recommendationSources = rec.sourceIndexes.flatMap(index => {
@@ -1337,17 +1386,9 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
               </section>
               <section aria-label={`Online-Recherche für ${assetName}`} className="my-3 min-w-0 rounded border border-white/10 bg-slate-950/25 p-3 @container/research">
                 <div className="grid min-w-0 grid-cols-1 items-start gap-x-2 @lg/research:grid-cols-[minmax(0,1fr)_auto]">
-                  <details data-testid={`asset-research-details-${rec.assetId}`} className="group col-span-full row-start-1 row-end-4 grid min-w-0 grid-cols-subgrid grid-rows-subgrid @lg/research:row-end-3
+                  <details ref={activeSource ? revealResearchDetails : undefined} data-testid={`asset-research-details-${rec.assetId}`} className="group col-span-full row-start-1 row-end-4 grid min-w-0 grid-cols-subgrid grid-rows-subgrid @lg/research:row-end-3
                       [&::details-content]:col-span-full [&::details-content]:row-start-3 @lg/research:[&::details-content]:row-start-2">
-                    <summary className={`col-start-1 row-start-1 flex min-w-0 cursor-pointer list-none items-center gap-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${refreshingResearch ? 'text-sky-200' : research?.startupRefresh?.state === 'failed' || queuedResearch ? 'text-amber-300' : reusable ? 'text-emerald-300' : 'text-amber-300'}`}>
-                      {refreshingResearch ? <Spinner size={14} /> : <Icon icon={reusable && !queuedResearch && research?.startupRefresh?.state !== 'failed' ? 'tick-circle' : 'refresh'} size={14} aria-hidden="true" />}
-                      <span className="min-w-0 break-words">Online-Recherche: {evaluatingResearch ? 'wird ausgewertet' : refreshingResearch ? 'wird neu geladen' : queuedResearch ? 'wartet auf Aktualisierung'
-                        : research?.startupRefresh?.state === 'failed' ? 'Aktualisierung fehlgeschlagen'
-                          : reusable && research?.startupRefresh?.state === 'reused' ? 'gültig · aus Cache'
-                            : reusable && research?.startupRefresh?.state === 'updated' ? 'gültig · neu recherchiert'
-                              : reusable ? 'gültig' : 'muss neu geladen werden'}</span>
-                      <Icon icon="chevron-right" size={12} aria-hidden="true" className="ml-auto shrink-0 text-gray-500 transition-transform group-open:rotate-90" />
-                    </summary>
+                    <AssetResearchSummary status={research} now={now} refreshing={refreshingResearch} evaluating={evaluatingResearch} />
                     <div className="mt-2 min-w-0 space-y-2 border-t border-white/10 pt-2">
                       {research?.startupRefresh?.state === 'failed' && <p role="alert" className="m-0 text-xs text-amber-200">Online-Recherche beim App-Start fehlgeschlagen. {research.startupRefresh.error} Vorherige Suchdaten bleiben erhalten.</p>}
                       {researchNotice && <p className="m-0 text-xs text-gray-400">Hinweis: {researchNotice}</p>}
@@ -1356,9 +1397,9 @@ export default function PortfolioAnalysis({ priceUpdatedAt, standalone = false }
                         : result.mode === 'local'
                           ? <p className="my-1 text-xs text-gray-400" data-testid={`local-market-data-status-${rec.assetId}`}>{localForecastKeys.has(String(rec.assetId)) ? 'Lokaler Forecast und deterministisch gefundene Onlinequellen vorhanden.' : 'Kein vollständiger lokaler Forecast verfügbar; Onlinequellen werden ohne inhaltliche Bewertung angezeigt.'}</p>
                           : <AssetResearchIndicator status={research} now={now} />}
-                      {research?.text && !reusable && <p className="m-0 text-xs text-amber-200">Vorherige Suchdaten; nicht mehr aktuell.</p>}
-                      {research?.text && <p className="m-0 whitespace-pre-wrap break-words text-xs text-gray-300">{research.text}</p>}
-                      {(!refreshingResearch || !!research?.sources?.length) && <ResearchSourceList status={research} now={now} openSource={openSource} />}
+                      {researchText && !reusable && <p className="m-0 text-xs text-amber-200">Vorherige Suchdaten; nicht mehr aktuell.</p>}
+                      {researchText && <p className="m-0 whitespace-pre-wrap break-words text-xs text-gray-300">{researchText}</p>}
+                      {(!refreshingResearch || activeSource || !!research?.sources?.length) && <ResearchSourceList status={research} now={now} activeSource={activeSource} openSource={openSource} />}
                     </div>
                   </details>
                   <div className="col-start-1 row-start-2 mt-2 flex min-w-0 flex-wrap gap-2 @lg/research:col-start-2 @lg/research:row-start-1 @lg/research:mt-0">

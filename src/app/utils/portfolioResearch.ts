@@ -1,4 +1,6 @@
-import type { AnalysisPosition } from './portfolioAnalysis';
+import type { AnalysisPosition, AnalysisSource } from './portfolioAnalysis';
+import type { OnlineSourceVersion } from './onlineSourceVersion';
+import { researchSourceAddress } from './researchSourceLabel';
 
 // Discovery pointers, not cached financial figures or a claim that this is the latest filing.
 const issuerHints: Record<string, { issuer: string; listing: string; sourceUrls: string[] }> = {
@@ -141,6 +143,30 @@ export function isBitcoinResearchPosition(position: Pick<AnalysisPosition, 'isin
 export function knownResearchSources(position: Pick<AnalysisPosition, 'isin'> & Partial<Pick<AnalysisPosition, 'type' | 'symbol'>>) {
   if (isBitcoinResearchPosition(position)) return [...bitcoinPrimarySources, ...germanPrivateCryptoTaxSources].map(source => source.url);
   return issuerHints[position.isin.trim().toUpperCase()]?.sourceUrls ?? [];
+}
+
+const excludedOnlineResearchUrls: Readonly<Record<string, readonly string[]>> = {
+  LU3170240538: [
+    'https://www.apollo.com/agpm-eltif',
+    'https://finance.yahoo.com/quote/A41HPL/history',
+    'https://finance.yahoo.com/quote/A41HPL/profile',
+  ],
+};
+
+export function isExcludedOnlineResearchSource(isin: string, url: string): boolean {
+  return excludedOnlineResearchUrls[isin.trim().toUpperCase()]?.includes(researchSourceAddress(url)) ?? false;
+}
+
+export function filterOnlineResearchSources<T extends { sources: AnalysisSource[]; text: string; sourceVersions?: Record<string, OnlineSourceVersion> }>(
+  isin: string, research: T,
+): T {
+  const sources = research.sources.filter(source => !isExcludedOnlineResearchSource(isin, source.url));
+  if (sources.length === research.sources.length) return research;
+  return { ...research, sources,
+    text: research.text.replace(/; \d+ HTTPS-Links erfasst\./, `; ${sources.length} HTTPS-Links erfasst.`),
+    ...(research.sourceVersions ? { sourceVersions: Object.fromEntries(Object.entries(research.sourceVersions)
+      .filter(([url]) => !isExcludedOnlineResearchSource(isin, url))) } : {}),
+  };
 }
 
 export const fundResearchInstructions = ' Für jeden Fonds und ETF identifiziere die exakte Anteilsklasse per ISIN und prüfe aktuelle offizielle Produktunterlagen. Für eine mögliche Kaufposition müssen Anlageziel und Index, Replikationsart, laufende Kosten, Fondsgröße, Liquiditätsmerkmale, Konzentration der größten Positionen und Sektoren, Wertpapierleihe/Derivate, Währungsabsicherung sowie wesentliche Produkt- oder regulatorische Risiken anhand von Emittentenunterlagen belegt beurteilt werden. Prüfe die Risiken auf Produktebene; Unternehmensmerkmale einzelner Indexmitglieder sind keine Fondsmerkmale. Ein Ergebnis ohne belegtes Warnmerkmal benötigt ebenfalls eine aktuelle offizielle Produktquelle. Für Fonds und insbesondere ELTIFs recherchiere zusätzlich den neuesten offiziell veröffentlichten NAV je Anteil mit NAV-Währung, Bewertungsstichtag, Veröffentlichungsdatum, Quelle und Bewertungsfrequenz. Veröffentlichungsdatum und Abrufdatum sind kein NAV-Stichtag. Broker-Kurse und deren Tick-Zeitpunkte sind kein Nachweis eines offiziellen Fonds-NAV. Wenn der aktuelle NAV oder sein Stichtag nicht öffentlich belegt werden kann, diese konkrete Lücke nennen; keinen NAV aus dem Broker-Kurs ableiten. Die Aktualität anhand des belegten Bewertungszyklus prüfen, nicht pauschal anhand einer 48-Stunden-Regel für Börsenkurse.';

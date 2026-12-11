@@ -43,12 +43,15 @@ it('labels different known sources by their actual addresses without claiming th
 
 it('refreshes source versions when a search is repeated and keeps them when reusing the search cache', async () => {
   const url = 'https://example.com/update';
-  const readSourceVersion = jest.fn(async (address: string) => address === url ? { url, fingerprint: 'v1' } : undefined);
+  const historyUrl = 'https://finance.yahoo.com/quote/EXA.DE/history/';
+  const historyVersion = { url: historyUrl, fingerprint: 'history-v1' };
+  const readSourceVersion = jest.fn(async (address: string) => address === url ? { url, fingerprint: 'v1' }
+    : address === historyUrl ? historyVersion : undefined);
   const provider = createDeterministicOnlineResearchProvider({
     search: jest.fn().mockResolvedValue({ news: [{ title: 'Quarterly update', link: url }] }),
   }, { readSourceVersion });
   const first = await provider(position);
-  expect(first.sourceVersions).toEqual({ [url]: { url, fingerprint: 'v1' } });
+  expect(first.sourceVersions).toEqual({ [url]: { url, fingerprint: 'v1' }, [historyUrl]: historyVersion });
   readSourceVersion.mockClear();
   expect((await provider(position)).sourceVersions).toEqual(first.sourceVersions);
   expect(readSourceVersion).not.toHaveBeenCalled();
@@ -85,6 +88,19 @@ it('keeps deterministic source links and reports the gap when the online search 
   expect(result.text).toContain('Nachrichtensuche ist fehlgeschlagen');
   await provider(position);
   expect(search).toHaveBeenCalledTimes(4);
+});
+
+it('omits the three excluded links for the Apollo share class from new searches', async () => {
+  const excludedLink = 'https://www.apollo.com/agpm-eltif';
+  const search = jest.fn().mockResolvedValue({ news: [{ title: 'Produktseite', link: excludedLink }] });
+  const provider = createDeterministicOnlineResearchProvider({ search });
+  const result = await provider({ ...position, name: 'Apollo A2 UNH', isin: 'LU3170240538', symbol: 'A41HPL', type: 'Fund' });
+
+  expect(result.sources.map(source => source.url)).toEqual([
+    'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf',
+  ]);
+  expect(result.newsCount).toBe(0);
+  expect(result.text).toContain('1 HTTPS-Links erfasst');
 });
 
 it('retries by name when the full search fails and uses the successful response', async () => {

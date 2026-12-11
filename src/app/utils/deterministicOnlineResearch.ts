@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ResearchAsset, AnalysisSource } from './portfolioAnalysis';
-import { knownResearchSources } from './portfolioResearch';
+import { filterOnlineResearchSources, isExcludedOnlineResearchSource, knownResearchSources } from './portfolioResearch';
 import { researchLinkLabel, displayResearchSourceTitle } from './researchSourceLabel';
 import type { OnlineSourceVersion } from './onlineSourceVersion';
 
@@ -82,7 +82,9 @@ export function createDeterministicOnlineResearchProvider(client: OnlineSearchCl
     const key = JSON.stringify({ id: position.id, identity, knownSources: knownResearchSources(position), contentCheck: !!readSourceVersion });
     const cached = cache.get(key);
     if (!options.forceRefresh && cached && cached.searchStatus === 'completed' && cached.fetchedAt <= now() && now() - cached.fetchedAt < ttl)
-      return { ...cached, sources: cached.sources.map(source => ({ ...source, title: displayResearchSourceTitle(source) })), cacheStatus: 'reused' };
+      return filterOnlineResearchSources<DeterministicResearchResult>(position.isin, {
+        ...cached, sources: cached.sources.map(source => ({ ...source, title: displayResearchSourceTitle(source) })), cacheStatus: 'reused',
+      });
     let result: { news?: SearchNews[] } = {};
     let fallbackQuery: string | undefined;
     let searchStatus: DeterministicResearchResult['searchStatus'] = 'completed';
@@ -127,7 +129,7 @@ export function createDeterministicOnlineResearchProvider(client: OnlineSearchCl
     const sources: AnalysisSource[] = [];
     const add = (title: string, value: string, metadata: Pick<AnalysisSource, 'discoveryOnly' | 'headline'> = {}) => {
       const url = safeUrl(value);
-      if (url && !sources.some(source => source.url === url))
+      if (url && !isExcludedOnlineResearchSource(position.isin, url) && !sources.some(source => source.url === url))
         sources.push({ title: safeText(title, new URL(url).hostname), url, ...metadata });
     };
     for (const value of knownResearchSources(position)) add(researchLinkLabel(value), value);
@@ -137,14 +139,14 @@ export function createDeterministicOnlineResearchProvider(client: OnlineSearchCl
       if (position.type === 'Stock') add(`Yahoo Finance: Analystendaten für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/analysis/`, { discoveryOnly: true });
       if (position.type === 'ETF' || position.type === 'Fund') add(`Yahoo Finance: Fondsprofil für ${position.symbol} (Link ungeprüft)`, `https://finance.yahoo.com/quote/${symbol}/profile/`, { discoveryOnly: true });
     }
-    const news = (result.news ?? []).slice(0, 5);
+    const news = (result.news ?? []).filter(item => !isExcludedOnlineResearchSource(position.isin, item.link)).slice(0, 5);
     for (const item of news) {
       const headline = safeText(item.title, position.name);
       const published = timestamp(item.providerPublishTime);
       add(`${safeText(item.publisher, 'Online-Quelle')}: ${headline}${published ? ` (${published})` : ''}`, item.link, { headline });
     }
     const sourceVersions = searchStatus === 'completed' && readSourceVersion
-      ? Object.fromEntries((await Promise.all(sources.filter(source => !source.discoveryOnly).map(async ({ url }) => {
+      ? Object.fromEntries((await Promise.all(sources.map(async ({ url }) => {
         const version = await readSourceVersion(url);
         return version ? [[url, { url: version.url, fingerprint: version.fingerprint }] as const] : [];
       }))).flat())

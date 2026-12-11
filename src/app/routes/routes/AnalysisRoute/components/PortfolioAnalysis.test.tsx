@@ -123,7 +123,8 @@ it('shows cached search results for a held asset without a saved recommendation'
   report.recommendations = report.recommendations.filter(item => item.assetId !== 2);
   window.API.getPortfolioResearchStatus = jest.fn().mockResolvedValue([{ assetId: 2,
     fetchedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(),
-    text: '1 Nachrichtentreffer', sources: [{ title: 'Gefundene Meldung', url: 'https://example.com/news' }] }]);
+    text: '1 Nachrichtentreffer. Treffer sind Suchbelege und wurden nicht semantisch als Tatsachen oder Empfehlungen interpretiert.',
+    sources: [{ title: 'Gefundene Meldung', url: 'https://example.com/news' }] }]);
   const request: import('../../../../utils/portfolioAnalysis').PortfolioAnalysisRequest = { provider: 'api', positions: buildAnalysisPositions(assets), priceUpdatedAt: null,
     profile: { goal: 'growth' as const, risk: 'medium' as const, horizonYears: 10, buyBudget: 0 } };
   const store = setupStore({ assets });
@@ -148,7 +149,7 @@ it('shows cached search results for a held asset without a saved recommendation'
   expect(within(card).queryByText(/Risiken: Kein assetbezogener/)).not.toBeInTheDocument();
   await waitFor(() => expect(within(section).getByText('Online-Recherche: gültig')).toBeInTheDocument());
   fireEvent.click(within(section).getByText('Online-Recherche: gültig'));
-  expect(within(section).getByText('1 Nachrichtentreffer')).toBeInTheDocument();
+  expect(within(section).getByText('1 Nachrichtentreffer.')).toBeInTheDocument();
   expect(within(section).getByRole('link', { name: 'Gefundene Meldung' })).toHaveAttribute('href', 'https://example.com/news');
 });
 
@@ -557,6 +558,7 @@ it('shows actual per-asset research availability before analysis and in recommen
   expect(validResearch).not.toHaveAttribute('open');
   expect(expiredResearch).not.toHaveAttribute('open');
   expect(validResearch.querySelector('summary')).toHaveClass('text-emerald-300');
+  expect(within(validResearch).queryByTestId('pending-research-sources')).not.toBeInTheDocument();
   expect(validResearch.querySelector('[data-icon="tick-circle"]')).toBeInTheDocument();
   expect(expiredResearch.querySelector('summary')).toHaveClass('text-amber-300');
   expect(expiredResearch.querySelector('[data-icon="refresh"]')).toBeInTheDocument();
@@ -1071,14 +1073,17 @@ it('shows each finding and problem above its own search link', async () => {
   const openHit = { title: 'Offener Artikel', url: 'https://portal.example/open' };
   const irrelevant = { title: 'Allgemeine Meldung', url: 'https://portal.example/general' };
   const navigation = { title: 'Historische Kurse (Link ungeprüft)', url: 'https://portal.example/prices' };
-  const reason = 'Artikel identifiziert. Der Text war nicht zugänglich.';
+  const marketHistory = { title: 'Yahoo Finance: Historische Kurse (Link ungeprüft)', url: 'https://finance.yahoo.com/quote/EXM/history/' };
+  const marketFinding = '14 Tageswerte in USD, 19.11.2026 bis 09.12.2026.';
+  const reason = 'Artikel identifiziert. Die KI-Websuche konnte den Text bei diesem Versuch nicht abrufen.';
   jest.mocked(window.API.evaluatePortfolioResearch!).mockResolvedValue({
-    status: { assetId: 1, fetchedAt, expiresAt, discoveryExpiresAt: expiresAt, pendingEvaluationSources: 1,
-      sources: [searchHit, openHit, irrelevant, navigation],
+    status: { assetId: 1, fetchedAt, expiresAt, discoveryExpiresAt: expiresAt, pendingEvaluationSources: 2,
+      sources: [searchHit, openHit, irrelevant, navigation, marketHistory],
       sourceFindings: [{ sourceUrl: searchHit.url, text: `Belegter Ausblick ([Verlag](${original.url}))`, sources: [original] },
-        { sourceUrl: irrelevant.url, text: 'Kein Bezug zum Asset.', sources: [] }],
-      sourceEvaluationIssues: [{ source: openHit, reason }] },
-    evaluationIssue: 'Inhaltlich ungeprüfte Quellen: 1.',
+        { sourceUrl: irrelevant.url, text: 'Kein Bezug zum Asset.', sources: [] },
+        { sourceUrl: marketHistory.url, text: marketFinding, sources: [marketHistory], verifiedMarketHistory: true }],
+      sourceEvaluationIssues: [{ source: openHit, reason }, { source: navigation, reason: 'Der Seiteninhalt war nicht zugänglich.' }] },
+    evaluationIssue: 'Inhaltlich ungeprüfte Quellen: 2.',
   });
   render(<PortfolioAnalysis priceUpdatedAt={null} />, { preloadedState: { assets } });
   await open(); fillProfile();
@@ -1086,9 +1091,13 @@ it('shows each finding and problem above its own search link', async () => {
   const section = screen.getByRole('region', { name: 'Online-Recherche für Stock Asset' });
   await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Suchtreffer für Asset 1 auswerten' })); });
   const details = within(section).getByTestId('asset-research-details-1');
+  expect(details).not.toHaveAttribute('open');
+  const summary = details.querySelector('summary')!;
+  expect(summary).toHaveClass('text-amber-300');
+  expect(within(summary).getByText('Auswertung offen · 2 Quellen')).toBeVisible();
   fireEvent.click(within(details).getByText(/Online-Recherche:/));
   const rows = within(within(details).getByRole('list', { name: 'Online-Suchquellen' })).getAllByRole('listitem');
-  expect(rows).toHaveLength(4);
+  expect(rows).toHaveLength(5);
   expect(rows[0]).toHaveTextContent('Ausgewertet · relevant');
   const finding = within(rows[0]).getByText('Belegter Ausblick');
   const link = within(rows[0]).getByRole('link', { name: searchHit.title });
@@ -1097,7 +1106,12 @@ it('shows each finding and problem above its own search link', async () => {
   expect(rows[1]).toHaveTextContent(reason);
   expect(within(rows[1]).getByRole('link')).toHaveAttribute('href', openHit.url);
   expect(rows[2]).toHaveTextContent('Ausgewertet · nicht relevant');
-  expect(rows[3]).toHaveTextContent('Verweis · nicht geprüft');
+  expect(rows[3]).toHaveTextContent('KI-Auswertung offen');
+  expect(rows[3]).toHaveTextContent('Die KI-Websuche konnte den Seiteninhalt bei diesem Versuch nicht abrufen.');
+  expect(within(rows[3]).getByRole('link', { name: 'Historische Kurse' })).toHaveAttribute('href', navigation.url);
+  expect(rows[4]).toHaveTextContent('Durch Marktdaten bestätigt');
+  expect(rows[4]).toHaveTextContent(marketFinding);
+  expect(within(rows[4]).getByRole('link')).toHaveAttribute('href', marketHistory.url);
   expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
 });
 
@@ -1164,6 +1178,16 @@ it('keeps asset recommendation cards visible during a full rerun and labels the 
   expect(screen.getByTestId('asset-reload-status-1')).toHaveTextContent('Kursaktualisierung läuft');
   act(() => progressCallback({ stage: 'research', activeAssetId: 2, researchCompleted: 0, researchTotal: 2, lastActivityAt: Date.now() }));
   expect(screen.getByTestId('asset-research-loading-2')).toHaveTextContent('Onlinequellen werden gesucht');
+  const firstSource = { title: 'Erster Suchtreffer', url: 'https://example.com/first' };
+  const secondSource = { title: 'Zweiter Suchtreffer', url: 'https://example.com/second' };
+  for (const activeResearchSource of [firstSource, secondSource]) {
+    act(() => progressCallback({ stage: 'semantic-research', activeAssetId: 2, activeResearchSource, lastActivityAt: Date.now() }));
+    const details = screen.getByTestId('asset-research-details-2');
+    expect(details).toHaveAttribute('open');
+    const row = within(details).getByRole('link', { name: activeResearchSource.title }).closest('li')!;
+    expect(within(row).getByRole('status')).toHaveTextContent('Wird gerade ausgewertet');
+    expect(screen.getAllByText('Wird gerade ausgewertet')).toHaveLength(1);
+  }
   act(() => progressCallback({ stage: 'risk-review', activeAssetId: 1, activeRiskStep: 'assessment',
     completedRiskAssetIds: [], reusedRiskAssetIds: [], researchCompleted: 0, researchTotal: 1, lastActivityAt: Date.now() }));
   expect(screen.getAllByText(/Primärbelege und Risiken auswerten/).length).toBeGreaterThan(0);

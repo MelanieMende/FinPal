@@ -13,6 +13,8 @@ import { returnForecastFixture, returnForecastInputFixture } from '../../testing
 import { robustReturnForecastFixture } from '../../testing/fixtures/robustForecast';
 import { createCandidateMarketQuoteProvider } from './candidateMarketQuote';
 import { etfReturnForecastFixture } from '../../testing/fixtures/etfHistory';
+import { createYahooMarketHistoryResearch } from './researchMarketHistory';
+import { createYahooFundProfileResearch } from './researchFundProfile';
 import { riskChecksFor } from './assetRiskPolicy';
 import { primaryDocumentsFingerprint } from './primaryRiskAssessment';
 import { PrimaryRiskResearch, type RiskDocumentSet } from './primaryRiskResearch';
@@ -412,6 +414,28 @@ it('refreshes missing or stale startup research, reuses current data and retains
   expect(service.getLastResult()).toBeNull();
 });
 
+it('omits excluded links from already stored research for the matching share class only', () => {
+  const apollo = { id: 32, name: 'Apollo A2 UNH', isin: 'LU3170240538', symbol: 'A41HPL', type: 'Fund' as const };
+  const otherAsset = { ...apollo, id: 33, isin: 'OTHER' };
+  const urls = [
+    'https://www.francetransactions.com/IMG/pdf/dic-apollo-private-equity.pdf',
+    'https://www.apollo.com/agpm-eltif',
+    'https://finance.yahoo.com/quote/A41HPL/history/',
+    'https://finance.yahoo.com/quote/A41HPL/profile/',
+  ];
+  const cache = new PortfolioResearchCache(path.join(dir, 'portfolio-ai-research-cache.json'));
+  for (const asset of [apollo, otherAsset]) {
+    const key = JSON.stringify({ researchPolicy: RESEARCH_POLICY, provider: 'deterministic-online', securities: buildResearchSecurities([asset]) });
+    cache.set(key, { text: 'Suche; 4 HTTPS-Links erfasst.', fetchedAt: Date.now(), sources: urls.map(url => ({ url, title: url })) });
+  }
+
+  const [apolloStatus, otherStatus] = new PortfolioAnalysisService(dir).getResearchStatus([apollo, otherAsset]);
+  expect(apolloStatus.sources?.map(source => source.url)).toEqual([urls[0]]);
+  expect(apolloStatus.text).toBe('Suche; 1 HTTPS-Links erfasst.');
+  expect(apolloStatus.pendingEvaluationSources).toBe(1);
+  expect(otherStatus.sources?.map(source => source.url)).toEqual(urls);
+});
+
 it('reports startup research progress and coalesces concurrent startup requests', async () => {
   const asset = { id: 9, name: 'Example', isin: '', symbol: 'EXM', type: 'Stock' as const };
   let resolve!: (value: any) => void;
@@ -631,37 +655,143 @@ it('evaluates current search results manually before the first portfolio analysi
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
-it('matches a syndicated news hit to its original article and publishes partial findings', async () => {
+it.each([true, false])('uses a matching structured market series or falls back to web search (match: %s)', async matches => {
+  const asset = { ...request.positions[0], isin: 'US1234567890', symbol: 'EXM', name: 'Example Dynamics' };
+  const source = { title: 'Yahoo Finance: Historische Kurse für EXM (Link ungeprüft)',
+    url: 'https://finance.yahoo.com/quote/EXM/history/', discoveryOnly: true };
+  const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+    text: 'Suche', sources: [source] });
+  const fetcher = jest.fn(async () => semanticResponse('', source.url, 'NICHT_ZUGÄNGLICH'));
+  const previous = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+  previous.saveKey('sk-testOnlyNotARealKey');
+  await previous.refreshOnlineResearch(asset, undefined, true);
+  expect((await previous.evaluateOnlineResearch(asset, { provider: 'api' })).status.pendingEvaluationSources).toBe(1);
+  fetcher.mockClear();
+
+  const search = jest.fn().mockResolvedValue({ quotes: [{ symbol: 'EXM', quoteType: 'EQUITY', longname: 'Example Dynamics, Inc.' }] });
+  const chart = jest.fn().mockResolvedValue({
+    meta: { symbol: matches ? 'EXM' : 'OTHER', instrumentType: 'EQUITY', longName: 'Example Dynamics, Inc.',
+      currency: 'USD', exchangeTimezoneName: 'America/New_York' },
+    quotes: [3, 2, 1, -1].map((days, index) => ({ date: new Date(Date.now() - days * 86_400_000), close: index === 2 ? null : 100 })),
+  });
+  const structured = createYahooMarketHistoryResearch({ search, chart });
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery, undefined, structured);
+  const progress = jest.fn();
+  const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' }, progress);
+  expect(search).toHaveBeenCalledWith(asset.isin, expect.objectContaining({ enableFuzzyQuery: false }), expect.anything());
+  expect(chart).toHaveBeenCalledWith(asset.symbol, expect.objectContaining({ interval: '1d' }), expect.anything());
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({ activeResearchSource: source }));
+  if (!matches) {
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(status.pendingEvaluationSources).toBe(1);
+    expect(status.sourceFindings).toBeUndefined();
+    return;
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(status.pendingEvaluationSources).toBeUndefined();
+  expect(status.sourceEvaluationIssues).toBeUndefined();
+  expect(status.sourceFindings).toEqual([{ sourceUrl: source.url, sources: [source], verifiedMarketHistory: true,
+    text: expect.stringMatching(/historische tägliche Schlusswerte in USD\. 2 Tageswerte, /) }]);
+  expect(status.evaluation?.sources).toEqual([source]);
+  const restarted = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery, undefined, structured);
+  expect((await restarted.evaluateOnlineResearch(asset, { provider: 'api' })).status.sourceFindings).toEqual(status.sourceFindings);
+  expect(chart).toHaveBeenCalledTimes(1);
+});
+
+it.each(['same share class', 'different share class', 'no profile'])('checks a Yahoo fund profile with %s', async scenario => {
+  const asset = { ...request.positions[0], type: 'ETF' as const, isin: 'IE00EXAMPLE3', symbol: 'EXM.DE' };
+  const source = { title: 'Yahoo Finance: Fondsprofil für EXM.DE (Link ungeprüft)',
+    url: 'https://finance.yahoo.com/quote/EXM.DE/profile/', discoveryOnly: true };
+  const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+    text: 'Suche', sources: [source] });
+  const fetcher = jest.fn(async () => semanticResponse('', source.url, 'NICHT_ZUGÄNGLICH'));
+  const previous = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+  previous.saveKey('sk-testOnlyNotARealKey');
+  await previous.refreshOnlineResearch(asset, undefined, true);
+  expect((await previous.evaluateOnlineResearch(asset, { provider: 'api' })).status.pendingEvaluationSources).toBe(1);
+  fetcher.mockClear();
+
+  const search = jest.fn().mockResolvedValue({ quotes: [{ symbol: 'EXM.L', quoteType: 'ETF', isYahooFinance: true,
+    longname: `Example ETF USD ${scenario === 'different share class' ? 'Accumulating' : 'Distributing'}` }] });
+  const quoteSummary = jest.fn().mockResolvedValue({
+    quoteType: { symbol: asset.symbol, quoteType: 'ETF', longName: 'Example ETF USD Distributing' },
+    fundProfile: scenario === 'no profile' ? {} : { family: 'Example Asset Management' },
+  });
+  const fundProfile = createYahooFundProfileResearch({ search, quoteSummary });
+  const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery, undefined, undefined, fundProfile);
+  const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+  expect(search).toHaveBeenCalledWith(asset.isin, expect.objectContaining({ enableFuzzyQuery: false }), expect.anything());
+  expect(quoteSummary).toHaveBeenCalledWith(asset.symbol, { modules: ['quoteType', 'fundProfile'] }, expect.anything());
+  if (scenario !== 'same share class') {
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(status.pendingEvaluationSources).toBe(1);
+    expect(status.sourceFindings).toBeUndefined();
+    return;
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(status.pendingEvaluationSources).toBeUndefined();
+  expect(status.sourceEvaluationIssues).toBeUndefined();
+  expect(status.sourceFindings).toEqual([{ sourceUrl: source.url, sources: [source],
+    text: expect.stringContaining('strukturierte Profildaten für Example ETF USD Distributing (EXM.DE, ISIN IE00EXAMPLE3)') }]);
+  expect(status.evaluation?.sources).toEqual([source]);
+});
+
+it('evaluates generated links, matches syndicated news to its original article and publishes partial findings', async () => {
   const asset = request.positions[0];
   const headline = 'Unternehmen aktualisiert seinen Ausblick';
   const copy = { title: `Verlag: ${headline} (2026-12-08T11:00:00.000Z)`, url: 'https://example.com/news/copy' };
-  const original = 'https://publisher.example/news/outlook';
+  const original = 'https://verlag.example/news/outlook';
   const unavailable = { title: 'Artikel hinter einer Zugangsschranke', url: 'https://example.com/closed' };
   const generated = { title: 'Website: Historische Kurse (Link ungeprüft)', url: 'https://example.com/listing' };
+  const profileLink = { title: 'Website: Fondsprofil', url: 'https://example.com/profile', discoveryOnly: true };
   const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
-    const { searchResults: [source] } = JSON.parse(JSON.parse(String(options?.body)).input[0].content);
+    const body = JSON.parse(String(options?.body));
+    const { searchResults: [source] } = JSON.parse(body.input[0].content);
+    if (source.url === generated.url) {
+      expect(body.instructions).toContain('Ein Symbol im Link allein reicht nicht aus');
+      expect(body.instructions).toContain('suche nach der exakten URL und dem Seitentitel');
+      return semanticResponse('Bestätigte Kurshistorie', generated.url, 'RELEVANT');
+    }
+    if (source.url === profileLink.url) return semanticResponse('', profileLink.url, 'NICHT_ZUGÄNGLICH');
     return source.url === copy.url
       ? semanticResponse('Belegter Ausblick', original, '**RELEVANT**', `${headline} | Verlag`)
       : semanticResponse('Artikeltext war nicht zugänglich.', unavailable.url, 'NICHT_PRÜFBAR');
   });
   const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
-    text: 'Suche', sources: [generated, copy, unavailable] });
+    text: 'Suche', sources: [generated, copy, unavailable, profileLink] });
   const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
   service.saveKey('sk-testOnlyNotARealKey');
   await service.refreshOnlineResearch(asset, undefined, true);
 
-  const result = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+  const progress = jest.fn();
+  const result = await service.evaluateOnlineResearch(asset, { provider: 'api' }, progress);
+  expect([...new Set(progress.mock.calls.flatMap(([event]) => event.activeResearchSource ? [event.activeResearchSource.url] : []))])
+    .toEqual([generated.url, copy.url, unavailable.url, profileLink.url]);
+  expect(progress.mock.lastCall?.[0]).not.toHaveProperty('activeResearchSource');
   expect(result).toMatchObject({
-    status: { pendingEvaluationSources: 1, evaluation: { sources: [{ url: original }], text: 'Belegter Ausblick' },
-      sourceEvaluationIssues: [{ source: unavailable, reason: 'Artikel nicht zugänglich oder nicht eindeutig identifiziert.' }],
-      sourceFindings: [{ sourceUrl: copy.url, text: 'Belegter Ausblick', sources: [{ url: original }] }] },
-    evaluationIssue: expect.stringContaining('Inhalt nicht zugänglich oder Artikel nicht eindeutig identifiziert: 1.'),
+    status: { pendingEvaluationSources: 2, evaluation: { sources: [{ url: generated.url }, { url: original }], text: 'Bestätigte Kurshistorie\n\nBelegter Ausblick' },
+      sourceEvaluationIssues: [
+        { source: unavailable, reason: 'Die KI-Websuche konnte den Artikel nicht abrufen oder nicht eindeutig identifizieren.' },
+        { source: profileLink, reason: 'Die KI-Websuche konnte den Seiteninhalt bei diesem Versuch nicht abrufen.' },
+      ],
+      sourceFindings: [
+        { sourceUrl: generated.url, text: 'Bestätigte Kurshistorie', sources: [{ url: generated.url }] },
+        { sourceUrl: copy.url, text: 'Belegter Ausblick', sources: [{ url: original }] },
+      ] },
+    evaluationIssue: expect.stringContaining('KI-Websuche konnte den Inhalt nicht abrufen oder die Quelle nicht eindeutig identifizieren: 2.'),
   });
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  const cacheFile = path.join(dir, 'portfolio-semantic-research-cache.json');
+  const cache = fs.readFileSync(cacheFile, 'utf8');
+  fs.writeFileSync(cacheFile, cache.replaceAll('Die KI-Websuche konnte den Seiteninhalt bei diesem Versuch nicht abrufen.',
+    'Der Seiteninhalt war nicht zugänglich.'));
   const restarted = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
   expect(restarted.getResearchStatus([asset])[0].sourceEvaluationIssues).toEqual(result.status.sourceEvaluationIssues);
-  await restarted.evaluateOnlineResearch(asset, { provider: 'api' });
-  expect(fetcher).toHaveBeenCalledTimes(3);
+  progress.mockClear();
+  await restarted.evaluateOnlineResearch(asset, { provider: 'api' }, progress);
+  expect([...new Set(progress.mock.calls.flatMap(([event]) => event.activeResearchSource ? [event.activeResearchSource.url] : []))])
+    .toEqual([unavailable.url, profileLink.url]);
+  expect(fetcher).toHaveBeenCalledTimes(6);
 });
 
 it('reports a provider failure once and keeps all affected sources pending', async () => {
@@ -698,6 +828,216 @@ it.each([true, false])('verifies a differently titled citation using the visible
       status: { evaluation: { text: 'Belegter Artikel', sources: [{ url: original }] } },
     });
     expect(read).toHaveBeenCalledWith(original);
+  } finally { read.mockRestore(); }
+});
+
+it.each([
+  { host: 'de.nachrichtenportal.com', resolvedHost: 'de.nachrichtenportal.com', accessible: false, accepted: true },
+  { host: 'news.nachrichtenportal.com', resolvedHost: 'de.nachrichtenportal.com', accessible: true, accepted: true },
+  { host: 'nachrichtenportal.net', resolvedHost: 'nachrichtenportal.net', accessible: false, accepted: false },
+  { host: 'nachrichtenportal.com.fremd.example', resolvedHost: 'nachrichtenportal.com.fremd.example', accessible: true, accepted: false },
+  { host: 'de.nachrichtenportal.com', resolvedHost: 'fremd.example', accessible: true, accepted: false },
+])('checks the full publisher domain and target of a cited original ($host → $resolvedHost, accessible: $accessible)', async ({
+  host, resolvedHost, accessible, accepted,
+}) => {
+  const asset = request.positions[0];
+  const headline = 'Unternehmen aktualisiert seinen Ausblick für das laufende Geschäftsjahr';
+  const article = { title: `Nachrichtenportal.com: ${headline} (2026-12-09T07:24:45.000Z)`, headline,
+    url: 'https://portal.example/news/copy' };
+  const original = `https://${host}/news/article`;
+  const read = jest.spyOn(onlineSourceVersion, 'readOnlineSourceVersion').mockResolvedValue(accessible
+    ? { url: `https://${resolvedHost}/news/article`, fingerprint: 'version', headings: [headline] } : undefined);
+  try {
+    const fetcher = jest.fn(async () => semanticResponse(`ARTIKELÜBERSCHRIFT: ${headline}\nBefund zur Originalmeldung`,
+      original, 'RELEVANT', `${headline} Von Nachrichtenportal.com`));
+    const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+      text: 'Suche', sources: [article] });
+    const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+    service.saveKey('sk-testOnlyNotARealKey');
+    await service.refreshOnlineResearch(asset, undefined, true);
+    const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+    expect(read).toHaveBeenCalledWith(original);
+    if (accepted) expect(status.evaluation).toMatchObject({ text: 'Befund zur Originalmeldung', sources: [{ url: original }] });
+    else {
+      expect(status.pendingEvaluationSources).toBe(1);
+      expect(status.evaluation).toBeUndefined();
+    }
+  } finally { read.mockRestore(); }
+});
+
+it.each([
+  { attribution: 'Beispiel-Agentur', offset: -1_000, sameArticle: true },
+  { attribution: 'Andere Agentur', offset: 0, sameArticle: false },
+  { attribution: 'Beispiel-Agentur', offset: 86_400_000, sameArticle: false },
+])('checks agent and publication time for a syndicated article ($attribution, offset $offset)', async ({ attribution, offset, sameArticle }) => {
+  const asset = request.positions[0];
+  const publishedAt = '2026-12-09T07:24:45.000Z';
+  const shortHeadline = 'Beispiel AG aktualisiert ihren Ausblick für das laufende Geschäftsjahr';
+  const headline = `Technologiekonzern: ${shortHeadline}`;
+  const article = { title: `Beispiel-Agentur: ${headline} (${publishedAt})`, headline, url: 'https://portal.example/news/copy' };
+  const alternate = 'https://news.example/other-site/article';
+  const read = jest.spyOn(onlineSourceVersion, 'readOnlineSourceVersion').mockResolvedValue({
+    url: alternate, fingerprint: 'version', headings: [shortHeadline],
+    newsArticles: [{ headline: shortHeadline, attribution: [attribution], publishedAt: Date.parse(publishedAt) + offset }],
+  });
+  try {
+    const fetcher = jest.fn(async () => semanticResponse(`ARTIKELÜBERSCHRIFT: ${shortHeadline}\nBelegter Artikel`,
+      alternate, 'RELEVANT', `${shortHeadline} • Nachrichtenportal`));
+    const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+      text: 'Suche', sources: [article] });
+    const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+    service.saveKey('sk-testOnlyNotARealKey');
+    await service.refreshOnlineResearch(asset, undefined, true);
+    const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+    expect(read).toHaveBeenCalledWith(alternate);
+    if (sameArticle) {
+      expect(status.sourceFindings).toEqual([{ sourceUrl: article.url, text: 'Belegter Artikel', sources: [
+        { url: alternate, title: `${shortHeadline} • Nachrichtenportal` },
+      ] }]);
+    } else {
+      expect(status.sourceFindings).toBeUndefined();
+      expect(status.pendingEvaluationSources).toBe(1);
+    }
+  } finally { read.mockRestore(); }
+});
+
+it.each([true, false])('retries an unverified article with one confirmed edition (cited on retry: %s)', async cited => {
+  const asset = request.positions[0];
+  const publishedAt = '2026-12-09T07:24:45.000Z';
+  const headline = 'Beispiel AG aktualisiert ihren Ausblick für das laufende Geschäftsjahr';
+  const article = { title: `Beispiel-Agentur: ${headline} (${publishedAt})`, headline, url: 'https://portal.example/news/copy' };
+  const mirror = 'https://news.example/republished/article';
+  const unrelated = 'https://other.example/unrelated';
+  const read = jest.spyOn(onlineSourceVersion, 'readOnlineSourceVersion').mockImplementation(async url => url === mirror
+    ? { url, fingerprint: 'version', headings: [headline],
+      newsArticles: [{ headline, attribution: ['Beispiel-Agentur'], publishedAt: Date.parse(publishedAt) }] }
+    : undefined);
+  try {
+    const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+      const requestBody = JSON.parse(String(options?.body));
+      const { targetArticleUrl } = JSON.parse(requestBody.input[0].content);
+      if (targetArticleUrl) {
+        expect(targetArticleUrl).toBe(mirror);
+        return semanticResponse('Befund zur bestätigten Fassung', cited ? mirror : unrelated, '**RELEVANT:**');
+      }
+      expect(requestBody.include).toContain('web_search_call.action.sources');
+      const response = await semanticResponse('Erster Befund', unrelated).json();
+      response.output[0].action = { type: 'search', sources: [{ url: mirror }] };
+      return new Response(JSON.stringify(response));
+    });
+    const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+      text: 'Suche', sources: [article] });
+    const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+    service.saveKey('sk-testOnlyNotARealKey');
+    await service.refreshOnlineResearch(asset, undefined, true);
+    const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    if (cited) {
+      expect(status.evaluation).toMatchObject({ text: 'Befund zur bestätigten Fassung', sources: [{ url: mirror }] });
+      expect(status.sourceEvaluationIssues).toBeUndefined();
+    } else {
+      expect(status.sourceFindings).toBeUndefined();
+      expect(status.sourceEvaluationIssues?.[0].reason).toContain('erneute KI-Auswertung');
+    }
+  } finally { read.mockRestore(); }
+});
+
+it.each([true, false])('retries the search hit when no cited edition can be verified (matching retry: %s)', async matches => {
+  const asset = request.positions[0];
+  const article = { title: 'Agentur: Vorstand erhält Auszeichnung (2026-12-10T16:09:17.000Z)',
+    url: 'https://portal.example/news/award' };
+  const unrelated = 'https://other.example/news/another-story';
+  const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+    const body = JSON.parse(String(options?.body));
+    const { targetArticleUrl } = JSON.parse(body.input[0].content);
+    if (!targetArticleUrl) return semanticResponse('Erster Befund', unrelated);
+    expect(targetArticleUrl).toBe(article.url);
+    return semanticResponse('Befund zur Meldung', matches ? article.url : unrelated);
+  });
+  const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+    text: 'Suche', sources: [article] });
+  const read = jest.spyOn(onlineSourceVersion, 'readOnlineSourceVersion').mockResolvedValue(undefined);
+  try {
+    const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+    service.saveKey('sk-testOnlyNotARealKey');
+    await service.refreshOnlineResearch(asset, undefined, true);
+    const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    if (matches) expect(status.evaluation).toMatchObject({ text: 'Befund zur Meldung', sources: [{ url: article.url }] });
+    else {
+      expect(status.pendingEvaluationSources).toBe(1);
+      expect(status.sourceFindings).toBeUndefined();
+    }
+  } finally { read.mockRestore(); }
+});
+
+it.each(['initial', 'dedicated', 'metadata-only', 'mismatch-then-unavailable', 'visible', 'ambiguous', 'unrelated'])('checks a downloaded syndication from the %s search', async scenario => {
+  const asset = request.positions[0];
+  const headline = 'Unternehmen veröffentlicht Geschäftszahlen';
+  const publishedAt = '2026-12-10T16:09:17.000Z';
+  const article = { url: 'https://portal.example/news/copy', title: `Beispiel-Agentur: ${headline} (${publishedAt})`, headline };
+  const mirror = 'https://other.example/news/report';
+  const secondMirror = 'https://another.example/news/report';
+  const metadataMirror = 'https://metadata.example/news/report';
+  const mismatchedCitation = 'https://unrelated.example/mismatch';
+  const articleText = 'BERLIN (Beispiel-Agentur) - Das Unternehmen hat seine Zahlen vorgelegt.\n\nDer Umsatz legte zu.';
+  const fromVisiblePage = scenario === 'visible' || scenario === 'ambiguous';
+  const read = jest.spyOn(onlineSourceVersion, 'readOnlineSourceVersion').mockImplementation(async url => url === mismatchedCitation ? undefined : ({
+    url, fingerprint: 'version', headings: [headline],
+    ...(fromVisiblePage ? { visibleArticle: { headline, author: 'Beispiel-Agentur',
+      publication: '10. Dezember 2026, 17:09 Uhr', text: url === secondMirror ? 'Ein abweichender Text.' : articleText } }
+      : { newsArticles: [{ headline, publishedAt: Date.parse(publishedAt),
+        attribution: [scenario === 'unrelated' ? 'Andere Agentur' : 'Beispiel-Agentur'],
+        ...(url === metadataMirror ? {} : { text: articleText }) }] }),
+  }));
+  try {
+    const fetcher = jest.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      const { targetArticleUrl } = JSON.parse(body.input[0].content);
+      if (scenario === 'mismatch-then-unavailable' && targetArticleUrl) {
+        expect(targetArticleUrl).toBe(article.url);
+        return semanticResponse('', article.url, 'NICHT_ZUGÄNGLICH');
+      }
+      if (body.text?.format?.name === 'article_search_results') {
+        expect(JSON.parse(body.input[0].content)).toEqual({ headline, publisher: 'Beispiel-Agentur',
+          publishedAt, excludedDomain: 'portal.example', ...(scenario === 'metadata-only' ? { checkedArticleUrl: metadataMirror } : {}),
+          ...(scenario === 'mismatch-then-unavailable' ? { checkedArticleUrl: article.url } : {}) });
+        return new Response(JSON.stringify({ status: 'completed', output: [
+          { type: 'web_search_call', status: 'completed' },
+          { content: [{ type: 'output_text', text: JSON.stringify({ articles: [{ url: mirror, title: headline },
+            ...(scenario === 'ambiguous' ? [{ url: secondMirror, title: headline }] : [])] }) }] },
+        ] }));
+      }
+      if (body.tools) {
+        if (scenario === 'mismatch-then-unavailable') return semanticResponse('Erster Befund', mismatchedCitation);
+        const firstCandidate = scenario === 'metadata-only' ? metadataMirror : scenario === 'initial' ? mirror : undefined;
+        const response = firstCandidate
+          ? await semanticResponse('', firstCandidate, 'NICHT_ZUGÄNGLICH').json()
+          : await semanticResponse('', article.url, 'NICHT_IDENTIFIZIERT').json();
+        response.output[0].action = { type: 'search', sources: [{ url: firstCandidate ?? article.url }] };
+        return new Response(JSON.stringify(response));
+      }
+      expect(JSON.parse(body.input[0].content)).toMatchObject({ articleText, source: { url: mirror } });
+      return new Response(JSON.stringify({ status: 'completed', output: [
+        { content: [{ type: 'output_text', text: 'RELEVANT\nDer Umsatz stieg.' }] },
+      ] }));
+    });
+    const discovery = jest.fn().mockResolvedValue({ assetId: asset.id, fetchedAt: Date.now(), searchStatus: 'completed',
+      text: 'Suche', sources: [article] });
+    const service = new PortfolioAnalysisService(dir, fetcher, undefined, undefined, undefined, discovery);
+    service.saveKey('sk-testOnlyNotARealKey');
+    await service.refreshOnlineResearch(asset, undefined, true);
+    const { status } = await service.evaluateOnlineResearch(asset, { provider: 'api' });
+    expect(fetcher).toHaveBeenCalledTimes(scenario === 'mismatch-then-unavailable' ? 4
+      : ['dedicated', 'visible', 'metadata-only'].includes(scenario) ? 3 : 2);
+    if (scenario === 'unrelated' || scenario === 'ambiguous') {
+      expect(status.pendingEvaluationSources).toBe(1);
+      expect(status.sourceEvaluationIssues?.[0].reason).toContain(scenario === 'ambiguous' ? 'Mehrere mögliche Nachdrucke' : 'gezielte Suche');
+    } else {
+      expect(status.sourceFindings).toEqual([{ sourceUrl: article.url, text: 'Der Umsatz stieg.', sources: [
+        expect.objectContaining({ url: mirror }),
+      ] }]);
+    }
   } finally { read.mockRestore(); }
 });
 
@@ -762,6 +1102,7 @@ it('evaluates deterministic search results before the holdings analysis and reus
   expect(progress.findIndex(event => event.stage === 'research')).toBeLessThan(progress.findIndex(event => event.stage === 'preparing'));
   expect(progress).toEqual(expect.arrayContaining([
     expect.objectContaining({ activeAssetId: 1, logDetail: expect.stringContaining('Online-Suche neu ausgeführt'), researchCompleted: 1, researchTotal: 1 }),
+    expect.objectContaining({ stage: 'semantic-research', activeAssetId: 1, activeResearchSource: { title: 'Aktuelle Meldung', url } }),
     expect.objectContaining({ stage: 'semantic-research', activeAssetId: 1, researchCompleted: 1, researchTotal: 1 }),
   ]));
   const inputs = () => mockedFetch.mock.calls.map(([, options]) => JSON.parse(JSON.parse(options?.body as string).input[0].content));
@@ -778,6 +1119,7 @@ it('evaluates deterministic search results before the holdings analysis and reus
   await restarted.analyze(request, event => reusedProgress.push(event));
   expect(reusedProgress).toContainEqual(expect.objectContaining({ stage: 'semantic-research', activeAssetId: 1,
     logDetail: expect.stringContaining('wiederverwendet'), researchCompleted: 1, researchTotal: 1 }));
+  expect(reusedProgress.every(event => event.activeResearchSource === undefined)).toBe(true);
   expect(onlineProvider).toHaveBeenCalledTimes(1);
   expect(inputs().filter(input => input.searchResults)).toHaveLength(1);
   expect(inputs().filter(input => input.heldSecurities)).toHaveLength(1);
@@ -797,7 +1139,8 @@ it('evaluates deterministic search results before the holdings analysis and reus
   canVerifySource = true;
   finding = 'Geänderte Meldung';
   await restarted.analyze(request);
-  expect(inputs().filter(input => input.searchResults)).toHaveLength(3);
+  expect(inputs().filter(input => input.searchResults && !input.targetArticleUrl)).toHaveLength(3);
+  expect(inputs().filter(input => input.targetArticleUrl)).toEqual([expect.objectContaining({ targetArticleUrl: url })]);
   expect(inputs().filter(input => input.portfolio).slice(-1)[0].research).toContain('Belegter Befund: Geänderte Meldung');
 });
 
@@ -1569,6 +1912,26 @@ it('reads completed content parts with UTF-8 and CRLF boundaries split across ch
   } });
   const result = await readAnalysisStream(new Response(stream));
   expect(result.output).toEqual([{ type: 'message', content: [part] }]);
+});
+
+it('preserves web search sources and annotated citations delivered separately from the terminal response', async () => {
+  const annotation = { type: 'url_citation', url: 'https://example.com/report', title: 'Artikel' };
+  const listed = { url: 'https://example.net/nachdruck' };
+  const events = [
+    { type: 'response.web_search_call.completed', output_index: 0 },
+    { type: 'response.output_item.done', output_index: 0, item: { type: 'web_search_call', action: { type: 'search', sources: [listed] } } },
+    { type: 'response.output_text.annotation.added', output_index: 1, content_index: 0, annotation },
+    { type: 'response.output_text.annotation.added', output_index: 1, content_index: 0, annotation },
+    { type: 'response.completed', response: { status: 'completed', output: [
+      { type: 'web_search_call', action: { type: 'search' } },
+      { type: 'message', content: [{ type: 'output_text', text: 'Befund' }] },
+    ] } },
+  ];
+  const stream = events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
+  expect((await readAnalysisStream(new Response(stream))).output).toMatchObject([
+    { type: 'web_search_call', status: 'completed', action: { sources: [listed] } },
+    { type: 'message', content: [{ text: 'Befund', annotations: [annotation] }] },
+  ]);
 });
 
 it('never treats finished items as a successfully completed response after interruption', async () => {

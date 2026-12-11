@@ -10,7 +10,7 @@ import type { InvestorContext } from '../../utils/investorFacts';
 export interface AnalysisLogEntry { at: number; progress?: PortfolioAnalysisProgress; assetName?: string; message?: string }
 export interface AnalysisLog { startedAt: number; status: 'running' | 'completed' | 'failed' | 'interrupted'; title: string; entries: AnalysisLogEntry[]; assetNames: Record<number, string>; }
 export const ANALYSIS_LOG_KEY = 'finpal.portfolioAnalysis.lastLog.v1';
-function appendLogProgress(state: AnalysisState, progress: PortfolioAnalysisProgress) {
+function appendLogProgress(state: AnalysisState, { activeResearchSource: _source, ...progress }: PortfolioAnalysisProgress) {
   const log = state.log;
   if (!log || log.status !== 'running') return;
   const { lastActivityAt: _time, completedRiskAssetIds: _completed, reusedRiskAssetIds: _reused, ...details } = progress;

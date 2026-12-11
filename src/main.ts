@@ -14,6 +14,8 @@ import { DivvyDiaryService } from './app/utils/divvyDiaryService';
 import { fetchEuroExchangeRates } from './app/utils/euroExchangeRates';
 import YahooFinance from 'yahoo-finance2';
 import { createYahooMarketForecastProvider } from './app/utils/marketForecastProvider';
+import { createYahooMarketHistoryResearch } from './app/utils/researchMarketHistory';
+import { createYahooFundProfileResearch } from './app/utils/researchFundProfile';
 import { createCandidateMarketQuoteProvider } from './app/utils/candidateMarketQuote';
 import { createDeterministicOnlineResearchProvider } from './app/utils/deterministicOnlineResearch';
 import { readOnlineSourceVersion } from './app/utils/onlineSourceVersion';
@@ -60,7 +62,7 @@ const portfolioAnalysis = new PortfolioAnalysisService(dataPath, fetch, chatGptA
     const transport = tradingProcessTransport(process);
     try { return await transport.request('readInstrument', { isin }); }
     finally { transport.close(); }
-  });
+  }, createYahooMarketHistoryResearch(yahooFinance), createYahooFundProfileResearch(yahooFinance));
 
 let appState: {
   dataPath: string;

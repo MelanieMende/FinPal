@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AnalysisSource } from './portfolioAnalysis';
-import type { buildResearchSecurities } from './portfolioResearch';
+import { filterOnlineResearchSources, type buildResearchSecurities } from './portfolioResearch';
 import type { OnlineSourceVersion } from './onlineSourceVersion';
 
 export type CachedResearch = {
@@ -10,6 +10,8 @@ export type CachedResearch = {
   fetchedAt: number;
   inputFingerprint?: string;
   sourceEvaluationIssue?: string;
+  verifiedMarketHistory?: true;
+  verifiedFundProfile?: true;
   sourceVersions?: Record<string, OnlineSourceVersion>;
 };
 export const RESEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -64,7 +66,7 @@ export class PortfolioResearchCache {
           && (!latest || value.fetchedAt > latest.fetchedAt)) latest = value;
       } catch { /* Ignore unrelated or malformed legacy keys. */ }
     }
-    return latest;
+    return latest && filterOnlineResearchSources(security.isin, latest);
   }
   set(key: string, value: CachedResearch): void {
     this.entries.delete(key);

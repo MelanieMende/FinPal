@@ -101,6 +101,12 @@ async function checkInChromium(html, output) {
           document.querySelectorAll('[data-testid="asset-research-status"]').forEach(status => {
             if (status.scrollWidth > status.clientWidth + 1) errors.push('Asset research status exceeds its container');
           });
+          root.querySelectorAll('summary [data-testid="pending-research-sources"]').forEach(badge => {
+            const bounds = badge.getBoundingClientRect();
+            const summary = badge.closest('summary').getBoundingClientRect();
+            if (bounds.left < summary.left - 1 || bounds.right > summary.right + 1 || badge.scrollWidth > badge.clientWidth + 1)
+              errors.push('Hinweis auf offene Auswertung überschreitet die Recherchezeile');
+          });
           root.querySelectorAll('ul[aria-label="Online-Suchquellen"] > li').forEach(source => {
             if (source.scrollWidth > source.clientWidth + 1) errors.push('Online-Suchquelle überschreitet ihre Zeilenbreite');
           });
@@ -267,7 +273,7 @@ async function buildAndCheck() {
     import { setupStore } from './src/app/store';
     import PortfolioAnalysis from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
     import { AIConnectionSettings } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
-    import { AssetResearchIndicator, PrimaryDocumentsIndicator, ResearchSourceList } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
+    import { AssetResearchIndicator, AssetResearchSummary, PrimaryDocumentsIndicator, ResearchSourceList } from './src/app/routes/routes/AnalysisRoute/components/PortfolioAnalysis';
     import CreateAndEditAssetOverlay from './src/app/routes/routes/AssetsRoute/components/CreateAndEditAssetOverlay';
     import TradeRepublicOrderList, { TradeRepublicOrderSyncStatus } from './src/app/components/TradeRepublicOrderList';
     import * as appStateReducer from './src/app/store/appState/appState.reducer';
@@ -328,12 +334,14 @@ async function buildAndCheck() {
       const loaded = Date.now() - 3600000;
       const evaluatedSource = { title: 'AusgewerteterSuchtreffer'.repeat(12), url: 'https://example.com/search-hit' };
       const openSource = { title: 'Artikel mit offenem Befund', url: 'https://example.com/pending' };
+      const activeSource = { title: 'LaufendeAuswertung'.repeat(12), url: 'https://example.com/current' };
       const researchStatus = { assetId: 1, fetchedAt: new Date(loaded).toISOString(),
         expiresAt: new Date(loaded + 86400000).toISOString(), discoveryExpiresAt: new Date(loaded + 86400000).toISOString(),
-        sources: [evaluatedSource, openSource],
+        pendingEvaluationSources: 1, startupRefresh: { state: 'reused', completed: 1, total: 1, reused: 1, updated: 0, failed: 0 },
+        sources: [evaluatedSource, openSource, activeSource],
         sourceFindings: [{ sourceUrl: evaluatedSource.url, text: 'Der Originalartikel liefert einen belegten Befund.',
           sources: [{ title: 'Originalveröffentlichung', url: 'https://example.org/article' }] }],
-        sourceEvaluationIssues: [{ source: openSource, reason: 'Artikel identifiziert. Der Text war nicht zugänglich.' }],
+        sourceEvaluationIssues: [{ source: openSource, reason: 'Artikel identifiziert. Die KI-Websuche konnte den Text bei diesem Versuch nicht abrufen.' }],
       };
       return renderToStaticMarkup(<Provider store={store}><div data-testid="portfolio-analysis"><PortfolioAnalysis standalone priceUpdatedAt={null} />
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
@@ -347,8 +355,9 @@ async function buildAndCheck() {
           </article>
         </div>
         <section aria-label="Webrecherche Layoutprüfung" className="min-w-0 space-y-3 rounded-lg border border-white/10 p-4">
+          <details className="group min-w-0"><AssetResearchSummary status={researchStatus} now={Date.now()} refreshing={false} evaluating={false} /></details>
           <AssetResearchIndicator status={researchStatus} now={Date.now()} />
-          <ResearchSourceList status={researchStatus} now={Date.now()} openSource={() => {}} />
+          <ResearchSourceList status={researchStatus} now={Date.now()} activeSource={activeSource} openSource={() => {}} />
           <AssetResearchIndicator status={{ assetId: 2, fetchedAt: null, expiresAt: null }} now={Date.now()} />
         </section>
         <div data-testid="loading-primary-documents">

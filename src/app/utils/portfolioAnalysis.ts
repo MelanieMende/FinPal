@@ -236,6 +236,7 @@ export interface PortfolioAnalysisProgress {
   researchCompleted?: number;
   researchTotal?: number;
   activeAssetId?: number;
+  activeResearchSource?: AnalysisSource;
 }
 
 export type ResearchAsset = Pick<AnalysisPosition, 'id' | 'name' | 'isin' | 'symbol' | 'type'>;
@@ -264,7 +265,7 @@ export interface AssetResearchStatus {
   evaluation?: { text: string; sources: AnalysisSource[]; checkedAt: string };
   pendingEvaluationSources?: number;
   sourceEvaluationIssues?: { source: AnalysisSource; reason: string }[];
-  sourceFindings?: { sourceUrl: string; text: string; sources: AnalysisSource[] }[];
+  sourceFindings?: { sourceUrl: string; text: string; sources: AnalysisSource[]; verifiedMarketHistory?: true }[];
   startupRefresh?: { state: 'queued' | 'searching' | 'reused' | 'updated' | 'failed'; completed: number; total: number; reused: number; updated: number; failed: number; error?: string };
 }
 
